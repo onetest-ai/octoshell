@@ -172,8 +172,6 @@ export function scriptsDir(repoRoot) {
 // ── the checks ───────────────────────────────────────────────────────────────────
 
 const quote = (p) => (/[^\w@%+=:,./-]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p);
-/** `s` in double quotes, with the characters a shell expands inside them escaped. */
-const dq = (s) => `"${String(s).replace(/[\\"$`]/g, "\\$&")}"`;
 const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
 
 /** The tasks (yaml only) whose status is neither done nor cancelled, as `"<name>" (<status>)`. */
@@ -322,7 +320,7 @@ export function doneProblems({ missionDir: given, fields, campaignDir }) {
       check: "completion-gate",
       message: completion.message,
       next: completion.human
-        ? `move the mission to awaiting approval: node ${quote(join(scripts, "set-status.js"))} ${quote(campaignDir)} ${dq(fields.name ?? "<mission title>")} awaiting approval; after the person's check, node ${gateRecord} ${md} --verdict green --qa ${m}/${m} --still-open 0 --note "human check: <who>, <what was checked>"`
+        ? `move the mission to awaiting approval: node ${quote(join(scripts, "set-status.js"))} ${quote(campaignDir)} ${quote(String(fields.name ?? "<mission title>"))} awaiting approval; after the person's check, node ${gateRecord} ${md} --verdict green --qa ${m}/${m} --still-open 0 --note "human check: <who>, <what was checked>"`
         : `run the mission-completion-gate skill (phases 2-3), then node ${gateRecord} ${md} --verdict <green|red|pending-human> --qa <n>/<m> --still-open <k>`,
     });
   }

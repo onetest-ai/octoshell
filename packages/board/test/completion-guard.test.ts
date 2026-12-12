@@ -471,7 +471,7 @@ describe("doneProblems: smoke-test checks", () => {
     setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head, { verdict: "pending-human" })].join("\n\n"));
     const p = guard.doneProblems({ missionDir: b.missionDir, fields: fieldsOf(b) }).find((x) => x.check === "completion-gate")!;
     expect(p.message).toMatch(/a human must check/);
-    expect(p.next).toMatch(/set-status\.js .* "M1 - .*" awaiting approval/);
+    expect(p.next).toMatch(/set-status\.js .* 'M1 - .*' awaiting approval/);
     expect(p.next).toMatch(/gate-record\.mjs .* --verdict green --qa 1\/1 --still-open 0 --note "human check: <who>, <what was checked>"/);
     expect(p.next).not.toMatch(/phases 2-3/);
   });
@@ -482,9 +482,9 @@ describe("doneProblems: smoke-test checks", () => {
     finish(b);
     const head = commitAll(repo);
     setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head, { verdict: "pending-human" })].join("\n\n"));
-    const f = { ...fieldsOf(b), name: 'M1 "x" $HOME `id`' };
+    const f = { ...fieldsOf(b), name: 'M1 "x" $HOME `id` it\'s! done' };
     const p = guard.doneProblems({ missionDir: b.missionDir, fields: f }).find((x) => x.check === "completion-gate")!;
-    expect(p.next).toContain('"M1 \\"x\\" \\$HOME \\`id\\`" awaiting approval');
+    expect(p.next).toContain(`'M1 "x" $HOME \`id\` it'\\''s! done' awaiting approval`);
   });
 
   it("a symlinked mission folder still finds the campaign's tests (C1)", () => {
