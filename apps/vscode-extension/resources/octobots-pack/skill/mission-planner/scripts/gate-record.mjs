@@ -12,12 +12,13 @@ import { headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-g
 //          --qa <n>/<m> --still-open <k> [--note <text>]...
 //
 // `--verdict green` is refused unless n = m = the mission's current acceptance-criterion count and k = 0.
-// Exit codes: 0 written, 2 usage, 3 refused (not a git repository, tracked changes outside the board,
-// or a green verdict the counts do not support).
+// Exit codes: 0 written, 2 usage or an unreadable mission, 3 refused (not a git repository, git missing,
+// tracked changes outside the board, or a green verdict the counts do not support, including a mission
+// with no acceptance criteria).
 const USAGE = "usage: gate-record.mjs <mission-dir|mission.yaml> --verdict green|red|pending-human --qa <n>/<m> --still-open <k> [--note <text>]...";
-const usage = (msg) => {
+const usage = (msg, showUsage = true) => {
   if (msg) console.error(`gate-record: ${msg}`);
-  console.error(USAGE);
+  if (showUsage) console.error(USAGE);
   process.exit(2);
 };
 const refuse = (msg) => {
@@ -56,9 +57,20 @@ if (!existsSync(arg)) usage(`path not found: ${arg}`);
 const resolved = resolveEntityFile(arg, ["mission"]);
 if (!resolved) usage(`no mission found at ${arg}`);
 const missionDir = dirname(resolved.file);
-const fields = readEntity(resolved.file, resolved.format);
+let fields;
+try {
+  fields = readEntity(resolved.file, resolved.format);
+} catch (e) {
+  usage(`cannot read ${resolved.file}: ${String(e?.message ?? e).split("\n")[0]}`, false);
+}
 
-const repoRoot = repoRootOf(missionDir);
+let repoRoot;
+try {
+  repoRoot = repoRootOf(missionDir);
+} catch (e) {
+  if (e?.code !== "ENOGIT") throw e;
+  refuse("git was not found on PATH; install git, or use set-status.js --force=<reason> instead");
+}
 if (!repoRoot) refuse("the mission is not in a git repository, so the record cannot name a commit");
 let dirty;
 let commit;
@@ -75,6 +87,7 @@ if (dirty.length) {
 if (verdict === "green") {
   const criteria = Array.isArray(fields.acceptanceCriteria) ? fields.acceptanceCriteria.length : 0;
   const off = [];
+  if (criteria === 0) off.push("the mission has no acceptance criteria");
   if (passed !== criteria) off.push(`${passed} criteria passed, but the mission has ${criteria}`);
   if (total !== criteria) off.push(`${qa[0]} counts ${total} criteria, but the mission has ${criteria}`);
   if (stillOpen !== 0) off.push(`stillOpen=${stillOpen}, but a green verdict needs stillOpen=0`);

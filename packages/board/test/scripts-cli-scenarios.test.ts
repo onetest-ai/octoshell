@@ -2243,6 +2243,61 @@ describe("set-status.js mission done guard", () => {
     expect(statusOf(f.taskFile)).toBe("done");
   });
 
+  it("a mission with no acceptance criteria is refused with exit 3 (C7)", () => {
+    const f = fixture();
+    seed(f.missionFile, "mission", { acceptanceCriteria: [] });
+    const before = readFileSync(f.missionFile);
+    const r = run([f.dir, "M1 - Auth", "done"]);
+    expect(r.status).toBe(3);
+    expect(r.stderr).toContain("the mission has no acceptance criteria");
+    expect(readFileSync(f.missionFile).equals(before)).toBe(true);
+  });
+
+  it("an unreadable mission exits 2, not 1 (M2)", () => {
+    const f = fixture();
+    writeFileSync(f.missionFile, "name: [unclosed\n");
+    const r = run([f.dir, "M1 - Auth", "done"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr.trim()).toMatch(/^set-status: cannot read an entity file under .*: [^\n]+$/);
+  });
+
+  describe("a pending pack reconcile (H6)", () => {
+    const NOTE = "Note: the gate skill is pending a pack reconcile: run the octobots-doctor skill first";
+    it("is named in a done refusal when the gate skills await one", () => {
+      const f = fixture();
+      writePending(projectDir, "valid");
+      const r = run([f.dir, "M1 - Auth", "done"]);
+      expect(r.status).toBe(3);
+      expect(r.stderr).toContain(NOTE);
+    });
+    it("is not named when pending.json lists only other skills", () => {
+      const f = fixture();
+      const file = join(projectDir, ".octobots", "pack-updates", "pending.json");
+      mkdirSync(dirname(file), { recursive: true });
+      const rec = JSON.parse(PENDING_CASES.find((c) => c.name === "valid")!.text) as { skills: { skill: string; dir: string }[] };
+      rec.skills = [{ ...rec.skills[0]!, skill: "knowledge-explorer", dir: ".octobots/pack-updates/v57/knowledge-explorer" }];
+      writeFileSync(file, JSON.stringify(rec));
+      const r = run([f.dir, "M1 - Auth", "done"]);
+      expect(r.status).toBe(3);
+      expect(r.stderr).not.toContain("pending a pack reconcile");
+    });
+    it("a malformed pending.json changes nothing", () => {
+      const f = fixture();
+      writePending(projectDir, "malformed");
+      const r = run([f.dir, "M1 - Auth", "done"]);
+      expect(r.status).toBe(3);
+      expect(r.stderr).toContain("set-status: refusing to mark");
+      expect(r.stderr).not.toContain("pending a pack reconcile");
+    });
+    it("an unreadable pending.json (a directory) changes nothing", () => {
+      const f = fixture();
+      mkdirSync(join(projectDir, ".octobots", "pack-updates", "pending.json"), { recursive: true });
+      const r = run([f.dir, "M1 - Auth", "done"]);
+      expect(r.status).toBe(3);
+      expect(r.stderr).not.toContain("pending a pack reconcile");
+    });
+  });
+
   it("next lines name the workspace's installed scripts", () => {
     const f = fixture();
     const installed = join(projectDir, ".claude", "skills", "mission-planner", "scripts");

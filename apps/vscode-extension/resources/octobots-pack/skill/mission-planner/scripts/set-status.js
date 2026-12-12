@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { dumpEntity, mapBoardStatus, readEntity, resolveEntityFile, resolveStatusTarget } from "./entity-io.mjs";
 import { atRestWarning, doneProblems, HEADINGS } from "./completion-guard.mjs";
 import { planReviewStatus } from "./plan-review.mjs";
+import { readPending, workspaceRootOf } from "./pending-io.mjs";
 import { worklogFile, worklogProjectDir } from "./worklog-path.mjs";
 
 // Set an entity's status in its OWN `<kind>.yaml` — status is a field in the child's file, never a
@@ -26,6 +27,8 @@ import { worklogFile, worklogProjectDir } from "./worklog-path.mjs";
 // overrides and records `## Completion gate overridden (<ISO>)` with the failed checks. A mission that
 // is already done is left alone (with a warning on stderr when no green record exists); with --force
 // and no green record, the override is recorded in its notes and the status stays done. No other move is gated.
+// Exit codes: 1 = no such entity, 2 = usage or an entity file that cannot be read, 3 = refused. A done refusal
+// adds a note when pending.json lists a gate skill for reconcile.
 const rawArgs = process.argv.slice(2);
 let forceReason = null;
 const positional = [];
@@ -61,14 +64,28 @@ if (!mapped) {
 }
 if (!existsSync(arg)) { console.error(`set-status: path not found: ${arg}`); process.exit(2); }
 
-const match = resolveStatusTarget(arg, title);
+// Matching by title reads every candidate's file, so one that does not parse stops the search.
+// Exit 1 means "no such entity"; a file we cannot read is a usage-level failure, exit 2.
+let match;
+try {
+  match = resolveStatusTarget(arg, title);
+} catch (e) {
+  console.error(`set-status: cannot read an entity file under ${arg}: ${String(e?.message ?? e).split("\n")[0]}`);
+  process.exit(2);
+}
 if (!match) {
   console.error(`set-status: no entity named "${title}" found under ${arg} (self, missions/, tasks/, or bugs/)`);
   process.exit(1);
 }
 
 const resolved = resolveEntityFile(match.dir, [match.kind]);
-const fields = readEntity(resolved.file, resolved.format);
+let fields;
+try {
+  fields = readEntity(resolved.file, resolved.format);
+} catch (e) {
+  console.error(`set-status: cannot read ${resolved.file}: ${String(e?.message ?? e).split("\n")[0]}`);
+  process.exit(2);
+}
 // The before-state as the board shows it (BoardModel's resolveStatus): a hand-written `awaiting approval`
 // or `Done` is the canonical `awaitingApproval` / `done`, so `Done` -> done is no transition, and the
 // printed `from` never contains a space the hooks' parser would have to guess around.
@@ -213,7 +230,20 @@ function refuseDone(problems) {
   for (const p of problems) lines.push(`  ${p.check}: ${p.message}`);
   const nexts = [...new Set(problems.map((p) => p.next).filter(Boolean))];
   if (nexts.length) lines.push("Next:", ...nexts.map((n) => `  ${n}`));
+  if (gateSkillPendingReconcile()) lines.push("Note: the gate skill is pending a pack reconcile: run the octobots-doctor skill first");
   lines.push("To override: --force=<reason> (recorded in the mission notes)");
   console.error(lines.join("\n"));
   process.exit(3);
+}
+
+/** True when pending.json lists a gate-related skill for reconcile. Any unreadable state counts as no. */
+function gateSkillPendingReconcile() {
+  try {
+    const root = workspaceRootOf(match.dir);
+    if (!root) return false;
+    const pending = readPending(root);
+    return pending.state === "ok" && pending.record.skills.some((s) => ["mission-planner", "mission-execution", "mission-completion-gate"].includes(s.skill));
+  } catch {
+    return false;
+  }
 }

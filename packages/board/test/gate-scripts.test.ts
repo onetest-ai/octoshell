@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, cpSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, realpathSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -146,6 +146,38 @@ describe("gate-record.mjs", () => {
     const dir = makeMission(join(tmp, "plain"), 1);
     const r = run("gate-record.mjs", [dir, "--verdict", "green", "--qa", "1/1", "--still-open", "0"]);
     expect(r.code).toBe(3);
+  });
+  it("refuses green for a mission with no criteria (C7)", () => {
+    const repo = initRepo();
+    const dir = makeMission(repo, 0);
+    commitAll(repo);
+    const r = run("gate-record.mjs", [dir, "--verdict", "green", "--qa", "0/0", "--still-open", "0"]);
+    expect(r.code).toBe(3);
+    expect(r.err).toMatch(/the mission has no acceptance criteria/);
+    expect(notesOf(dir)).not.toContain("Completion gate");
+  });
+
+  it("an unreadable mission exits 2 in one line (M2)", () => {
+    const repo = initRepo();
+    const dir = makeMission(repo, 1);
+    writeFileSync(join(dir, "mission.yaml"), "name: [unclosed\n");
+    const r = run("gate-record.mjs", [dir, "--verdict", "red", "--qa", "0/1", "--still-open", "0"]);
+    expect(r.code).toBe(2);
+    expect(r.err.trim()).toMatch(/^gate-record: cannot read .*mission\.yaml: [^\n]+$/);
+  });
+
+  it("git missing: says so, not 'not a git repository' (H3)", () => {
+    const repo = initRepo();
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    const empty = join(tmp, "empty");
+    mkdirSync(empty);
+    const r = spawnSync(process.execPath, [join(SCRIPTS, "gate-record.mjs"), dir, "--verdict", "green", "--qa", "1/1", "--still-open", "0"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: empty },
+    });
+    expect(r.status).toBe(3);
+    expect(r.stderr).toMatch(/git was not found on PATH/);
   });
 });
 
@@ -297,6 +329,19 @@ describe("gate-checks.mjs", () => {
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/^gate-checks: cannot read /m);
     expect(r.err).not.toMatch(/\n\s+at /);
+    expect(existsSync(join(dir0, "mission.yaml"))).toBe(false);
+  });
+
+  it("a lane that makes mission.yaml unparseable exits 2 and leaves the file as the lane left it (M2)", () => {
+    const repo = initRepo();
+    const dir0 = makeMission(repo, 1);
+    const file = join(dir0, "mission.yaml");
+    writeFileSync(join(repo, "AGENTS.md"), `# Agents\n\n## Test lanes\n\n- fast: \`true\`\n- coverage: \`printf 'name: [unclosed\\n' > ${file}\`\n`);
+    commitAll(repo);
+    const r = run("gate-checks.mjs", [dir0]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/^gate-checks: cannot read .*mission\.yaml: /m);
+    expect(readFileSync(file).equals(Buffer.from("name: [unclosed\n"))).toBe(true);
   });
 
   it("a FIFO AGENTS.md is not read: warns and skips the lane (H5)", () => {

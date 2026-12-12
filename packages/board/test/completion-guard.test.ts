@@ -476,6 +476,17 @@ describe("doneProblems: smoke-test checks", () => {
     expect(p.next).not.toMatch(/phases 2-3/);
   });
 
+  it("the pending-human command is safe to paste for any title", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const head = commitAll(repo);
+    setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head, { verdict: "pending-human" })].join("\n\n"));
+    const f = { ...fieldsOf(b), name: 'M1 "x" $HOME `id`' };
+    const p = guard.doneProblems({ missionDir: b.missionDir, fields: f }).find((x) => x.check === "completion-gate")!;
+    expect(p.next).toContain('"M1 \\"x\\" \\$HOME \\`id\\`" awaiting approval');
+  });
+
   it("a symlinked mission folder still finds the campaign's tests (C1)", () => {
     const repo = initRepo();
     const b = makeBoard(repo);
