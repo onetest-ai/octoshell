@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -252,6 +252,83 @@ describe("gate-checks.mjs", () => {
   it("refuses outside a git repository", () => {
     const dir = makeMission(join(tmp, "plain"), 1);
     expect(run("gate-checks.mjs", [dir]).code).toBe(3);
+  });
+
+  it("a redirection is not a placeholder: the lane runs and comes out red (C3)", () => {
+    const { dir } = setup("- coverage: `false < /dev/null 2>&1`");
+    const r = run("gate-checks.mjs", [dir]);
+    expect(r.code).toBe(1);
+    expect(notesOf(dir)).toMatch(/Verdict: red\nCommit: [0-9a-f]{40}\nLane: coverage `false < \/dev\/null 2>&1`\nExit: 1/);
+  });
+
+  it("an identifier placeholder still skips the lane", () => {
+    const { dir } = setup("- coverage: `pnpm --filter <pkg> test`");
+    expect(run("gate-checks.mjs", [dir]).code).toBe(0);
+    expect(notesOf(dir)).toMatch(/Lane: none[^\n]*\nExit: skipped/);
+  });
+
+  it("an input redirection with no closing > runs (C3)", () => {
+    const repo = initRepo();
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n\n## Test lanes\n\n- fast: `true`\n- coverage: `cat <in.txt`\n");
+    writeFileSync(join(repo, "in.txt"), "hi\n");
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    expect(run("gate-checks.mjs", [dir]).code).toBe(0);
+    expect(notesOf(dir)).toContain("Exit: 0");
+  });
+
+  it("reads the mission before the lane; bad YAML exits 2 in one line (M2)", () => {
+    const { dir } = setup("- coverage: `echo LANE_RAN`");
+    writeFileSync(join(dir, "mission.yaml"), "name: [unclosed\n");
+    commitAll(dir);
+    const r = run("gate-checks.mjs", [dir]);
+    expect(r.code).toBe(2);
+    expect(r.out).not.toContain("LANE_RAN");
+    expect(r.err).toMatch(/^gate-checks: cannot read .*mission\.yaml: /);
+    expect(r.err.trim().split("\n")).toHaveLength(1);
+  });
+
+  it("a mission deleted during the lane exits 2 and writes nothing (M2)", () => {
+    const repo = initRepo();
+    const dir0 = makeMission(repo, 1);
+    writeFileSync(join(repo, "AGENTS.md"), `# Agents\n\n## Test lanes\n\n- fast: \`true\`\n- coverage: \`rm ${join(dir0, "mission.yaml")}\`\n`);
+    commitAll(repo);
+    const r = run("gate-checks.mjs", [dir0]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/^gate-checks: cannot read /m);
+    expect(r.err).not.toMatch(/\n\s+at /);
+  });
+
+  it("a FIFO AGENTS.md is not read: warns and skips the lane (H5)", () => {
+    const repo = initRepo();
+    execFileSync("mkfifo", [join(repo, "AGENTS.md")]);
+    const dir = makeMission(repo, 1);
+    git(repo, "add", ".octobots");
+    git(repo, "commit", "-q", "-m", "m");
+    const r = spawnSync("node", [join(SCRIPTS, "gate-checks.mjs"), dir], { encoding: "utf8", timeout: 8000 });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toMatch(/AGENTS\.md is not a readable regular file of at most 1 MiB/);
+    expect(notesOf(dir)).toMatch(/Exit: skipped/);
+  }, 10000);
+
+  it("keeps scan-parked's reason when Parked is error (M3)", () => {
+    const { dir } = setup("- coverage: `true`");
+    const copy = join(tmp, "skills", "mission-planner", "scripts");
+    cpSync(SCRIPTS, copy, { recursive: true });
+    const r = spawnSync("node", [join(copy, "gate-checks.mjs"), dir], { encoding: "utf8" });
+    expect(r.status).toBe(1);
+    const notes = notesOf(dir);
+    expect(notes).toMatch(/Parked: error\nNote: scan-parked: [^\n]+/);
+    expect(r.stderr).toMatch(/scan-parked: /);
+  });
+
+  it("git missing: says so, not 'not a git repository' (H3)", () => {
+    const { dir } = setup("- coverage: `true`");
+    const empty = join(tmp, "empty");
+    mkdirSync(empty);
+    const r = spawnSync(process.execPath, [join(SCRIPTS, "gate-checks.mjs"), dir], { encoding: "utf8", env: { ...process.env, PATH: empty } });
+    expect(r.status).toBe(3);
+    expect(r.stderr).toMatch(/git was not found on PATH/);
   });
 
   it("exits 2 without a path or on a missing one", () => {
