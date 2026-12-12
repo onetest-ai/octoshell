@@ -6,8 +6,9 @@
 // `## <heading> (<ISO-8601 UTC>)` and ends at the next column-0 `## ` line or the end of the notes.
 // Among several records under one heading, the last record in the notes wins; the timestamp is for
 // display. Lines inside a fenced code block are neither headings nor fields.
-// A record is current when its Commit exists and the working tree matches it outside the board
-// (`git diff --quiet <commit> -- . ':(exclude,literal)<board>'`). Any git error means not current.
+// A record is current when its Commit exists and the working tree and the index match it outside the
+// board (`git diff --quiet [--cached] <commit> -- . ':(exclude,literal)<board>'`). Any git error
+// means not current; `currencyIssue` names the reason. A missing git binary throws ENOGIT.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -91,12 +92,13 @@ const real = (p) => {
   try { return realpathSync(p); } catch { return resolve(p); }
 };
 
-/** The toplevel of the git repository holding `dir`, or null. */
+/** The toplevel of the git repository holding `dir`, or null. Throws code ENOGIT when git cannot be started. */
 export function repoRootOf(dir) {
   try {
     const top = gitOut(dir, ["rev-parse", "--show-toplevel"]).trim();
     return top || null;
-  } catch {
+  } catch (err) {
+    if (err?.code === "ENOENT") throw Object.assign(new Error("git was not found on PATH"), { code: "ENOGIT" });
     return null;
   }
 }
@@ -129,17 +131,29 @@ export function trackedChanges(repoRoot, missionDir) {
   return out.split("\n").filter((l) => l.trim() !== "");
 }
 
-/** True when `commit` exists and the working tree outside the board matches it. */
-export function isCurrent(repoRoot, commit, missionDir) {
-  if (!COMMIT_RE.test(String(commit ?? ""))) return false;
+/** Why a record with `commit` is not current, or null when it is. */
+export function currencyIssue(repoRoot, commit, missionDir) {
+  if (!COMMIT_RE.test(String(commit ?? ""))) return "its Commit line is missing or is not a full 40-hex commit id";
   try {
     gitOut(repoRoot, ["cat-file", "-e", `${commit}^{commit}`]);
-    gitOut(repoRoot, ["diff", "--quiet", commit, "--", ".", boardPathspec(repoRoot, missionDir)]);
-    return true;
   } catch {
-    return false;
+    return `its commit ${commit.slice(0, 12)} is not in this repository (a shallow clone, or rewritten history)`;
+  }
+  try {
+    if (trackedChanges(repoRoot, missionDir).length > 0) {
+      return "there are uncommitted tracked changes outside the board (commit the mission's own changes; set aside any that are not the mission's)";
+    }
+    const spec = boardPathspec(repoRoot, missionDir);
+    gitOut(repoRoot, ["diff", "--quiet", commit, "--", ".", spec]);
+    gitOut(repoRoot, ["diff", "--cached", "--quiet", commit, "--", ".", spec]);
+    return null;
+  } catch {
+    return "the code changed since its commit";
   }
 }
+
+/** True when `commit` exists and the working tree and index outside the board match it. */
+export const isCurrent = (repoRoot, commit, missionDir) => currencyIssue(repoRoot, commit, missionDir) === null;
 
 /** The full HEAD commit of `repoRoot`. Throws on a git error. */
 export function headCommit(repoRoot) {
@@ -200,31 +214,20 @@ function unpassedTests(campaignDir, name) {
   return out;
 }
 
-/** Why a record is not current: uncommitted tracked changes outside the board, or a commit since. */
-function staleReason(repoRoot, missionDir) {
-  let dirty = false;
-  try { dirty = trackedChanges(repoRoot, missionDir).length > 0; } catch { /* a git error: say the code changed */ }
-  return dirty
-    ? "there are uncommitted tracked changes outside the board (commit the mission's own changes; set aside any that are not the mission's)"
-    : "the code changed since its commit";
-}
-
 /** Why the latest Gate checks record does not allow done, or null when it does. */
 function gateChecksIssue(notes, repoRoot, missionDir) {
   const r = latestRecord(notes, HEADINGS.gate);
   if (!r) return "no Gate checks record in the mission notes";
   if (r.fields.verdict !== "green") return `the latest Gate checks record (${r.at}) is ${r.fields.verdict || "missing its Verdict"}, not green`;
-  if (!isCurrent(repoRoot, r.fields.commit, missionDir)) {
-    return `the latest Gate checks record (${r.at}) is not current: ${staleReason(repoRoot, missionDir)}`;
-  }
-  return null;
+  const stale = currencyIssue(repoRoot, r.fields.commit, missionDir);
+  return stale ? `the latest Gate checks record (${r.at}) is not current: ${stale}` : null;
 }
 
-/** Why the latest Completion gate record does not allow done, or null when it does. */
+/** Why the latest Completion gate record does not allow done (`{ message, human? }`), or null when it does. */
 function completionIssue(notes, repoRoot, missionDir, criteriaCount) {
   const r = latestRecord(notes, HEADINGS.completion);
-  if (!r) return "no Completion gate record in the mission notes";
-  if (r.fields.verdict === "pending-human") return "a human must check: move the mission to awaiting approval";
+  if (!r) return { message: "no Completion gate record in the mission notes" };
+  if (r.fields.verdict === "pending-human") return { message: "a human must check: move the mission to awaiting approval", human: true };
   const issues = [];
   if (r.fields.verdict !== "green") issues.push(`its Verdict is ${r.fields.verdict || "missing"}, not green`);
   const qa = /^(\d+)\s*\/\s*(\d+)\b/.exec(r.fields.qa ?? "");
@@ -235,8 +238,9 @@ function completionIssue(notes, repoRoot, missionDir, criteriaCount) {
   const review = /^stillOpen=(\d+)$/.exec(r.fields.review ?? "");
   if (!review) issues.push("it has no Review: stillOpen=<k> line");
   else if (Number(review[1]) !== 0) issues.push(`its Review line reads stillOpen=${review[1]}`);
-  if (!isCurrent(repoRoot, r.fields.commit, missionDir)) issues.push(`it is not current: ${staleReason(repoRoot, missionDir)}`);
-  return issues.length ? `the latest Completion gate record (${r.at}): ${issues.join("; ")}` : null;
+  const stale = currencyIssue(repoRoot, r.fields.commit, missionDir);
+  if (stale) issues.push(`it is not current: ${stale}`);
+  return issues.length ? { message: `the latest Completion gate record (${r.at}): ${issues.join("; ")}` } : null;
 }
 
 /**
@@ -244,9 +248,13 @@ function completionIssue(notes, repoRoot, missionDir, criteriaCount) {
  * `fields` are the mission's entity fields (readEntity). All checks are evaluated and reported
  * together; outside git, the two record checks are replaced by one `git` problem.
  */
-export function doneProblems({ missionDir, fields, campaignDir = join(missionDir, "..", "..") }) {
+export function doneProblems({ missionDir: given, fields, campaignDir }) {
+  const missionDir = real(given);
+  campaignDir ??= join(missionDir, "..", "..");
   const problems = [];
-  const repoRoot = repoRootOf(missionDir);
+  let repoRoot = null;
+  let noGit = false;
+  try { repoRoot = repoRootOf(missionDir); } catch { noGit = true; }
   const scripts = scriptsDir(repoRoot);
   const md = quote(missionDir);
   const notes = fields.notes ?? "";
@@ -262,7 +270,13 @@ export function doneProblems({ missionDir, fields, campaignDir = join(missionDir
   }
 
   const unticked = criteria.filter((c) => !c.done).length;
-  if (unticked) {
+  if (criteria.length === 0) {
+    problems.push({
+      check: "criteria",
+      message: "the mission has no acceptance criteria",
+      next: `add them with node ${quote(join(scripts, "set-criterion.js"))} ${md} add "<criterion>", then run the gate`,
+    });
+  } else if (unticked) {
     problems.push({
       check: "criteria",
       message: `${unticked} of ${criteria.length} acceptance criteria not ticked`,
@@ -279,6 +293,10 @@ export function doneProblems({ missionDir, fields, campaignDir = join(missionDir
     });
   }
 
+  if (noGit) {
+    problems.push({ check: "git", message: "git was not found on PATH: the guard cannot check the records; install git, or use --force=<reason>" });
+    return problems;
+  }
   if (!repoRoot) {
     problems.push({ check: "git", message: "not a git repository: the guard cannot check the records; use --force=<reason>" });
     return problems;
@@ -291,10 +309,14 @@ export function doneProblems({ missionDir, fields, campaignDir = join(missionDir
 
   const completion = completionIssue(notes, repoRoot, missionDir, criteria.length);
   if (completion) {
+    const gateRecord = quote(join(scripts, "gate-record.mjs"));
+    const m = criteria.length;
     problems.push({
       check: "completion-gate",
-      message: completion,
-      next: `run the mission-completion-gate skill (phases 2-3), then node ${quote(join(scripts, "gate-record.mjs"))} ${md} --verdict <green|red|pending-human> --qa <n>/<m> --still-open <k>`,
+      message: completion.message,
+      next: completion.human
+        ? `move the mission to awaiting approval: node ${quote(join(scripts, "set-status.js"))} ${quote(campaignDir)} "${fields.name ?? "<mission title>"}" awaiting approval; after the person's check, node ${gateRecord} ${md} --verdict green --qa ${m}/${m} --still-open 0 --note "human check: <who>, <what was checked>"`
+        : `run the mission-completion-gate skill (phases 2-3), then node ${gateRecord} ${md} --verdict <green|red|pending-human> --qa <n>/<m> --still-open <k>`,
     });
   }
   return problems;
@@ -322,10 +344,11 @@ function completionEvents(notes) {
       continue;
     }
     if (open && !open.seen) {
-      const f = /^Verdict:[ \t]?(.*)$/.exec(line.trimEnd());
-      if (f) {
+      const f = {};
+      addField(f, line.trimEnd());
+      if ("verdict" in f) {
         open.seen = true;
-        open.kind = f[1].trim() === "green" ? "green" : "red";
+        open.kind = f.verdict === "green" ? "green" : "red";
       }
     }
   }

@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -28,6 +28,7 @@ interface Guard {
   boardRelPath: (repoRoot: string, missionDir: string) => string;
   trackedChanges: (repoRoot: string, missionDir: string) => string[];
   isCurrent: (repoRoot: string, commit: string, missionDir: string) => boolean;
+  currencyIssue: (repoRoot: string, commit: string, missionDir: string) => string | null;
   headCommit: (repoRoot: string) => string;
   scriptsDir: (repoRoot: string | null) => string;
   doneProblems: (a: { missionDir: string; fields: Record<string, unknown> }) => Problem[];
@@ -212,6 +213,31 @@ describe("git helpers", () => {
     writeFileSync(join(repo, "src.txt"), "two\n");
     expect(guard.isCurrent(repo, head, b.missionDir)).toBe(false);
     expect(guard.trackedChanges(repo, b.missionDir)).toEqual([" M src.txt"]);
+  });
+
+  it("a staged change undone in the working tree makes a record stale (C4)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    const head = commitAll(repo);
+    writeFileSync(join(repo, "src.txt"), "two\n");
+    git(repo, "add", "src.txt");
+    writeFileSync(join(repo, "src.txt"), "one\n");
+    expect(guard.isCurrent(repo, head, b.missionDir)).toBe(false);
+    expect(guard.currencyIssue(repo, head, b.missionDir)).toMatch(/uncommitted tracked changes/);
+  });
+
+  it("names why a commit is not current (H4)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    const oldHead = commitAll(repo);
+    writeFileSync(join(repo, "src.txt"), "two\n");
+    const head = commitAll(repo);
+    const md = b.missionDir;
+    expect(guard.currencyIssue(repo, head, md)).toBeNull();
+    expect(guard.currencyIssue(repo, "HEAD", md)).toMatch(/not a full 40-hex/);
+    expect(guard.currencyIssue(repo, head.toUpperCase(), md)).toMatch(/not a full 40-hex/);
+    expect(guard.currencyIssue(repo, "f".repeat(40), md)).toMatch(/^its commit ffffffffffff is not in this repository/);
+    expect(guard.currencyIssue(repo, oldHead, md)).toBe("the code changed since its commit");
   });
 
   it("isCurrent is false for an unknown commit, a malformed commit, and a non-repository", () => {
@@ -404,6 +430,64 @@ describe("doneProblems", () => {
   });
 });
 
+describe("doneProblems: smoke-test checks", () => {
+  it("git missing is not 'not a git repository' (H3)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    commitAll(repo);
+    const empty = join(tmp, "empty-path");
+    mkdirSync(empty);
+    const src =
+      `import * as g from ${JSON.stringify(GUARD)};` +
+      "const [md, f] = JSON.parse(process.argv[1]);" +
+      "process.stdout.write(JSON.stringify(g.doneProblems({ missionDir: md, fields: f })));";
+    const out = execFileSync(process.execPath, ["--input-type=module", "-e", src, JSON.stringify([b.missionDir, fieldsOf(b)])], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: empty },
+    });
+    const problems = JSON.parse(out) as Problem[];
+    expect(problems.find((p) => p.check === "git")?.message).toMatch(/^git was not found on PATH/);
+    expect(checks(problems)).not.toContain("gate-checks");
+  });
+
+  it("a mission with no acceptance criteria cannot be done (C7)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const head = commitAll(repo);
+    setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head, { qa: "0/0" })].join("\n\n"));
+    const ps = guard.doneProblems({ missionDir: b.missionDir, fields: { ...fieldsOf(b), acceptanceCriteria: [] } });
+    const p = ps.find((x) => x.check === "criteria");
+    expect(p?.message).toBe("the mission has no acceptance criteria");
+    expect(p?.next).toMatch(/set-criterion\.js .* add "<criterion>"/);
+  });
+
+  it("pending-human tells the agent to wait for the person, not to rerun phases 2-3 (M5)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const head = commitAll(repo);
+    setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head, { verdict: "pending-human" })].join("\n\n"));
+    const p = guard.doneProblems({ missionDir: b.missionDir, fields: fieldsOf(b) }).find((x) => x.check === "completion-gate")!;
+    expect(p.message).toMatch(/a human must check/);
+    expect(p.next).toMatch(/set-status\.js .* "M1 - .*" awaiting approval/);
+    expect(p.next).toMatch(/gate-record\.mjs .* --verdict green --qa 1\/1 --still-open 0 --note "human check: <who>, <what was checked>"/);
+    expect(p.next).not.toMatch(/phases 2-3/);
+  });
+
+  it("a symlinked mission folder still finds the campaign's tests (C1)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    writeTc(b, "fail");
+    commitAll(repo);
+    const link = join(tmp, "link");
+    symlinkSync(b.missionDir, link);
+    expect(checks(guard.doneProblems({ missionDir: link, fields: fieldsOf(b) }))).toContain("tests");
+  });
+});
+
 describe("atRestWarning", () => {
   const done = (notes?: string): Record<string, unknown> => ({ name: "M1 - Guard", status: "done", notes });
 
@@ -446,6 +530,13 @@ describe("atRestWarning", () => {
     expect(guard.atRestWarning(done([green, red].join("\n\n")))).toEqual(expect.any(String));
     expect(guard.atRestWarning(done([red, "## Completion gate overridden (2026-11-27T11:00:00Z)\nwhy"].join("\n\n")))).toBeNull();
     expect(guard.atRestWarning(done(["## Completion gate (2026-10-08): GREEN", red].join("\n\n")))).toEqual(expect.any(String));
+  });
+
+  it("reads Verdict like the guard does: a lowercase key counts", () => {
+    const lower = completionRecord("2026-11-27T10:00:00Z", "a".repeat(40)).replace("Verdict:", "verdict:");
+    expect(guard.atRestWarning(done(lower))).toBeNull();
+    const red = lower.replace("verdict: green", "verdict: red");
+    expect(guard.atRestWarning(done(red))).toEqual(expect.any(String));
   });
 
   it("is null for a mission that is not done", () => {
