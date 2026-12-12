@@ -14,11 +14,11 @@
 // environment variable.
 
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { findLegacyWorkflowFolders, isCampaignDir, NO_LONGER_READ } from "./legacy-workflows.mjs";
 import { atRestWarning } from "./completion-guard.mjs";
-import { readEntity } from "./entity-io.mjs";
+import { readEntity, resolveEntityFile } from "./entity-io.mjs";
 import { fileReconciledFrom, parseSkillMarker } from "./skill-marker.mjs";
 import { parseTestLanes } from "./lanes.mjs";
 import { readPending, readRegularFile, MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX } from "./pending-io.mjs";
@@ -271,10 +271,16 @@ else {
     const missions = join(campaigns, c.name, "missions");
     if (!existsSync(missions)) continue;
     for (const m of readdirSync(missions, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+      const dir = join(missions, m.name);
       let fields;
-      try { fields = readEntity(join(missions, m.name, "mission.yaml"), "yaml"); } catch { continue; }
+      try {
+        const res = resolveEntityFile(dir, ["mission"]); // mission.yaml, else a legacy mission.md
+        if (!res) continue;
+        fields = readEntity(res.file, res.format);
+      } catch { continue; } // an unreadable mission is skipped; the others still report
       const w = atRestWarning(fields);
-      if (w) warn("board", w, "run the mission-completion-gate skill, or record why with set-status.js --force");
+      // The path (relative to .octobots, `/`-separated) leads, so the finding can be found on disk.
+      if (w) warn("board", `${relative(join(ROOT, ".octobots"), dir).split(sep).join("/")}: ${w}`, "run the mission-completion-gate skill, or record why with set-status.js --force");
     }
   }
 }

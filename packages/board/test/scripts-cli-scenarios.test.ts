@@ -2379,6 +2379,32 @@ describe("at-rest warning: a done mission with no green Completion gate record",
     expect((w[0] as { fix?: string }).fix).toBe("run the mission-completion-gate skill, or record why with set-status.js --force");
   });
 
+  it("doctor names the mission's path and reads mission.md missions (M1)", () => {
+    doneMission("");
+    const c2 = createCampaign(boardRoot, { name: "Legacy" });
+    const m2 = createMission(boardRoot, c2.id, { title: "M2 - Old", acceptanceCriteria: "- [ ] x" });
+    const dir2 = join(boardRoot, m2.folderPath);
+    rmSync(join(dir2, "mission.yaml"), { force: true });
+    writeFileSync(join(dir2, "mission.md"), "# M2 - Old\n\n## Status\n\ndone\n\n## Acceptance Criteria\n\n- [ ] x\n");
+    const msgs = doctorFindings().filter((f) => f.area === "board" && /Completion gate/.test(f.msg)).map((f) => f.msg);
+    expect(msgs).toHaveLength(2);
+    for (const m of msgs) expect(m).toMatch(/^campaigns\/[^/]+\/missions\/[^/]+: mission "/);
+    expect(msgs.some((m) => m.includes('mission "M2 - Old"'))).toBe(true);
+  });
+
+  it("a mission unreadable as mission.md does not hide the findings for the others", () => {
+    doneMission("");
+    const c2 = createCampaign(boardRoot, { name: "Other" });
+    const m2 = createMission(boardRoot, c2.id, { title: "M2 - Broken", acceptanceCriteria: "- [ ] x" });
+    writeFileSync(join(boardRoot, m2.folderPath, "mission.yaml"), "name: [unclosed\n  : :\n");
+    expect(gateWarn(doctorFindings())).toHaveLength(1);
+  });
+
+  it("doctor does not warn for a legacy green heading variant", () => {
+    doneMission("## Mission completion gate (2026-10-27) \u2014 GREEN\nall good");
+    expect(gateWarn(doctorFindings())).toHaveLength(0);
+  });
+
   it("doctor.js has no such finding with a green record, and skips an unreadable mission.yaml", () => {
     const { yaml } = doneMission(GREEN);
     writeFileSync(yaml.replace("mission.yaml", "stray-ok.txt"), "x");
