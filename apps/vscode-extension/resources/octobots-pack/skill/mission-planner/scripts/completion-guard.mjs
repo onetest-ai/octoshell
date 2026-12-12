@@ -5,7 +5,7 @@
 // Records live in a mission's `notes`. A record starts at a column-0 heading
 // `## <heading> (<ISO-8601 UTC>)` and ends at the next column-0 `## ` line or the end of the notes.
 // Among several records under one heading, the last record in the notes wins; the timestamp is for
-// display. Lines inside a fenced code block are neither headings nor fields.
+// display. Lines inside a fenced code block (fences.mjs) are neither headings nor fields.
 // A record is current when its Commit exists and the working tree and the index match it outside the
 // board (`git diff --quiet [--cached] <commit> -- . ':(exclude,literal)<board>'`). Any git error
 // means not current; `currencyIssue` names the reason. A missing git binary throws ENOGIT.
@@ -14,13 +14,13 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childDirs, mapBoardStatus, readEntity, resolveEntityFile } from "./entity-io.mjs";
+import { scanFences } from "./fences.mjs";
 import { missionToken, parseFrontmatter, readTestsText } from "./tc-io.mjs";
 
 export const HEADINGS = { gate: "Gate checks", completion: "Completion gate", override: "Completion gate overridden" };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const COMMIT_RE = /^[0-9a-f]{40}$/;
-const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const LEGACY_HEAD_RE = /^##\s+(?:Mission[- ])?completion gate\b/i;
 const LEGACY_GREEN_RE = /^##\s+(?:Mission[- ])?completion gate\b.*\bGREEN\b/i;
 const NOT_GREEN_RE = /overridden|GREEN\?|not green/i;
@@ -29,20 +29,19 @@ const headRe = (heading) => new RegExp(`^## ${escapeRe(heading)} \\((\\d{4}-\\d{
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The notes' lines in order, minus fenced code blocks and their fence lines. */
-function* outsideFences(notes) {
-  let fence = null;
-  for (const line of String(notes ?? "").split(/\r?\n/)) {
-    const m = FENCE.exec(line);
-    if (fence) {
-      if (m && m[1][0] === fence) fence = null;
-      continue;
-    }
-    if (m) {
-      fence = m[1][0];
-      continue;
-    }
-    yield line;
-  }
+const outsideFences = (notes) => scanFences(notes).lines.filter((l) => l.where === "outside").map((l) => l.line);
+
+/**
+ * `notes` with `record` appended after a blank line. A fence still open at the end of the notes is closed
+ * first, so a record a script writes is never hidden inside one. Every script that appends a record or an
+ * override to notes goes through here.
+ */
+export function appendRecord(notes, record) {
+  let old = notes ?? "";
+  if (!old) return record;
+  const { open } = scanFences(old);
+  if (open) old += `${old.endsWith("\n") ? "" : "\n"}${open}`;
+  return `${old}${old.endsWith("\n") ? "\n" : "\n\n"}${record}`;
 }
 
 /** Fold a `Key: value` line into `fields` (first one wins). */
@@ -197,21 +196,53 @@ function unfinishedTasks(missionDir) {
   return out;
 }
 
-/** The TC files of the mission's tests folder whose frontmatter status is not `pass`, as `<file> (<status>)`. */
-function unpassedTests(campaignDir, name) {
+/**
+ * Why the mission's test cases do not allow done (`{ message, next }`), or null when they do. Each campaign
+ * folder's `tests/m<n>/` is checked. An absent folder holds no tests; one that cannot be read is a problem.
+ */
+function testsIssue(campaignDirs, name, scripts) {
   const token = missionToken(name);
-  if (!token) return [];
-  const dir = join(campaignDir, "tests", token.folder);
-  let entries;
-  try { entries = readdirSync(dir); } catch { return []; }
-  const out = [];
-  for (const file of entries.filter((e) => /^TC-.*\.md$/.test(e)).sort()) {
-    if (!isFile(join(dir, file))) continue;
-    const fm = parseFrontmatter(readTestsText(join(dir, file)) ?? "");
-    const status = fm.ok && typeof fm.data.status === "string" ? fm.data.status : "no status";
-    if (status !== "pass") out.push(`${file} (${status})`);
+  if (!token) return null;
+  const failed = [];
+  const unreadable = [];
+  for (const campaignDir of campaignDirs) {
+    const dir = join(campaignDir, "tests", token.folder);
+    let entries;
+    try {
+      entries = readdirSync(dir);
+    } catch (e) {
+      if (e?.code !== "ENOENT") unreadable.push({ dir, why: String(e?.message ?? e).split("\n")[0] });
+      continue;
+    }
+    for (const file of entries.filter((e) => /^TC-.*\.md$/.test(e)).sort()) {
+      if (!isFile(join(dir, file))) continue;
+      const fm = parseFrontmatter(readTestsText(join(dir, file)) ?? "");
+      const status = fm.ok && typeof fm.data.status === "string" ? fm.data.status : "no status";
+      if (status !== "pass") failed.push(`${file} (${status})`);
+    }
   }
-  return out;
+  if (!failed.length && !unreadable.length) return null;
+  return {
+    message: [
+      ...(failed.length ? [`${failed.length} test case(s) not passed: ${failed.join(", ")}`] : []),
+      ...unreadable.map((u) => `cannot read ${u.dir}: ${u.why}`),
+    ].join("; "),
+    next: [
+      ...(failed.length ? [`run them, then record each with node ${quote(join(scripts, "set-test-status.js"))} <tc-file> pass`] : []),
+      ...unreadable.map((u) => `make ${quote(u.dir)} a readable folder`),
+    ].join("; "),
+  };
+}
+
+/**
+ * The campaign folders `given` belongs to: the one of the path as given and the one of its real path
+ * (they differ when the mission or its `missions/` folder is a symlink), once when they are the same.
+ */
+function campaignDirsOf(given) {
+  const up = (p) => resolve(p, "..", "..");
+  const asGiven = up(given);
+  const ofReal = up(real(given));
+  return real(asGiven) === real(ofReal) ? [ofReal] : [asGiven, ofReal];
 }
 
 /** Why the latest Gate checks record does not allow done, or null when it does. */
@@ -246,10 +277,12 @@ function completionIssue(notes, repoRoot, missionDir, criteriaCount) {
 /**
  * Why `missionDir` may not be set done: `[{ check, message, next? }]`, empty when done is allowed.
  * `fields` are the mission's entity fields (readEntity). All checks are evaluated and reported
- * together; outside git, the two record checks are replaced by one `git` problem.
+ * together; outside git, the two record checks are replaced by one `git` problem. Throws when a check
+ * cannot run at all (say, `tasks` is not a folder).
  */
 export function doneProblems({ missionDir: given, fields, campaignDir }) {
   const missionDir = real(given);
+  const campaignDirs = campaignDir ? [campaignDir] : campaignDirsOf(given);
   campaignDir ??= join(missionDir, "..", "..");
   const problems = [];
   let repoRoot = null;
@@ -289,14 +322,8 @@ export function doneProblems({ missionDir: given, fields, campaignDir }) {
     });
   }
 
-  const tests = unpassedTests(campaignDir, fields.name);
-  if (tests.length) {
-    problems.push({
-      check: "tests",
-      message: `${tests.length} test case(s) not passed: ${tests.join(", ")}`,
-      next: `run them, then record each with node ${quote(join(scripts, "set-test-status.js"))} <tc-file> pass`,
-    });
-  }
+  const tests = testsIssue(campaignDirs, fields.name, scripts);
+  if (tests) problems.push({ check: "tests", ...tests });
 
   if (noGit) {
     problems.push({ check: "git", message: "git was not found on PATH: the guard cannot check the records; install git, or use --force=<reason>" });

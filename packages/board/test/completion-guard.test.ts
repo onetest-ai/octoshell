@@ -7,9 +7,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, renameSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createCampaign, createMission, createTask, setStatus, setCriterion, updateBrief } from "../src/index.js";
 
@@ -24,6 +24,7 @@ interface Guard {
   HEADINGS: { gate: string; completion: string; override: string };
   latestRecord: (notes: string, heading: string) => GuardRecord | null;
   hasOverride: (notes: string) => boolean;
+  appendRecord: (notes: string | undefined, record: string) => string;
   repoRootOf: (dir: string) => string | null;
   boardRelPath: (repoRoot: string, missionDir: string) => string;
   trackedChanges: (repoRoot: string, missionDir: string) => string[];
@@ -151,6 +152,43 @@ describe("latestRecord", () => {
     const r = guard.latestRecord(notes, "Gate checks");
     expect(r?.fields.verdict).toBe("red");
     expect(r?.lines).toContain("Note: after");
+  });
+
+  // [name, text before the record, whether the record after it counts]
+  const FENCE_TEXTS: [string, string, boolean][] = [
+    ["a list-item fence", "- re-ran QA:\n- ```\n  2 failed\n  ```", true],
+    ["a list-item fence with CRLF", "- ```\r\n  2 failed\r\n  ```\r", true],
+    ["a nested ordered list-item fence", "- 1. ```\n     x\n     ```", true],
+    ["an inline three-backtick code span", "```pnpm test``` fails", true],
+    ["~~~ around ```", "~~~\n```\n~~~", true],
+    ["a longer closer with trailing blanks", "```\nx\n````` \t", true],
+    ["an unclosed fence", "```\n2 failed", false],
+    ["a closer with text after it", "```\nx\n```js", false],
+    ["a shorter fence line inside a longer fence", "````\n```\nx\n```", false],
+    ["a plain fence with a closer indented four spaces", "```\nx\n    ```", false],
+  ];
+  it.each(FENCE_TEXTS)("fences: after %s, a record pasted as is counts: %j -> %s", (_n, text, counts) => {
+    const notes = `${text}\n${gateRecord("2026-11-27T10:00:00Z", "a".repeat(40))}`;
+    expect(guard.latestRecord(notes, "Gate checks") !== null).toBe(counts);
+  });
+  it.each(FENCE_TEXTS)("appendRecord: after %s, the appended record always counts", (_n, text) => {
+    const old = gateRecord("2026-11-27T10:00:00Z", "a".repeat(40));
+    const red = gateRecord("2026-11-27T11:00:00Z", "b".repeat(40), "red");
+    for (const tail of ["", "\n"]) {
+      const notes = guard.appendRecord(`${old}\n\n${text}${tail}`, red);
+      expect(guard.latestRecord(notes, "Gate checks")?.fields.verdict).toBe("red");
+      expect(notes.endsWith(`\n\n${red}`)).toBe(true);
+    }
+  });
+
+  it("appendRecord closes an open fence with its own characters and adds nothing else", () => {
+    expect(guard.appendRecord(undefined, "R")).toBe("R");
+    expect(guard.appendRecord("", "R")).toBe("R");
+    expect(guard.appendRecord("a", "R")).toBe("a\n\nR");
+    expect(guard.appendRecord("a\n", "R")).toBe("a\n\nR");
+    expect(guard.appendRecord("```\na\n```", "R")).toBe("```\na\n```\n\nR");
+    expect(guard.appendRecord("~~~~ text\n```\na", "R")).toBe("~~~~ text\n```\na\n~~~~\n\nR");
+    expect(guard.appendRecord("- ```\n  a\n", "R")).toBe("- ```\n  a\n```\n\nR");
   });
 
   it("never matches an override record or a legacy `: GREEN` heading as a Completion gate", () => {
@@ -496,6 +534,55 @@ describe("doneProblems: smoke-test checks", () => {
     const link = join(tmp, "link");
     symlinkSync(b.missionDir, link);
     expect(checks(guard.doneProblems({ missionDir: link, fields: fieldsOf(b) }))).toContain("tests");
+  });
+
+  /** A finished board with both records green, whose mission folder is a symlink to a folder outside the campaign. */
+  function linkedMission(): { b: Board; fields: Record<string, unknown> } {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const store = join(repo, ".octobots", "store");
+    renameSync(b.missionDir, store);
+    symlinkSync(store, b.missionDir);
+    const head = commitAll(repo);
+    // The board writers do not follow a symlinked mission folder, so the notes are passed in, not written.
+    const notes = [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head)].join("\n\n");
+    return { b, fields: { ...fieldsOf(b), notes } };
+  }
+  it("missions/m1 itself a symlink: the campaign folder of the path given is checked (M-3)", () => {
+    const { b, fields } = linkedMission();
+    expect(guard.doneProblems({ missionDir: b.missionDir, fields })).toEqual([]);
+    writeTc(b, "fail");
+    const ps = guard.doneProblems({ missionDir: b.missionDir, fields });
+    expect(checks(ps)).toEqual(["tests"]);
+    expect(ps[0]?.message).toBe("1 test case(s) not passed: TC-001_works.md (fail)");
+  });
+
+  it("a campaign reached through a symlink is checked once (M-3)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    writeTc(b, "fail");
+    commitAll(repo);
+    const link = join(tmp, "camp");
+    symlinkSync(b.campaignDir, link);
+    const p = guard.doneProblems({ missionDir: join(link, relative(b.campaignDir, b.missionDir)), fields: fieldsOf(b) }).find((x) => x.check === "tests");
+    expect(p?.message).toBe("1 test case(s) not passed: TC-001_works.md (fail)");
+  });
+
+  it("a tests/m<n> that exists but cannot be read is a tests problem, not 'no tests' (M-2)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const dir = join(b.campaignDir, "tests", "m1");
+    rmSync(dir, { recursive: true });
+    writeFileSync(dir, "not a folder\n"); // ENOTDIR: holds for any user, root included
+    const head = commitAll(repo);
+    setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head)].join("\n\n"));
+    const ps = guard.doneProblems({ missionDir: b.missionDir, fields: fieldsOf(b) });
+    expect(checks(ps)).toEqual(["tests"]);
+    expect(ps[0]?.message).toContain(`cannot read ${dir}: ENOTDIR`);
+    expect(ps[0]?.message).not.toContain("\n");
   });
 });
 

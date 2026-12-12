@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dumpEntity, readEntity, resolveEntityFile } from "./entity-io.mjs";
-import { headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
+import { appendRecord, headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
 import { parseTestLanes } from "./lanes.mjs";
 import { readRegularFile } from "./pending-io.mjs";
 
@@ -88,7 +88,7 @@ if (command === null) {
 const scan = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "mission-execution", "scripts", "scan-parked.js");
 let parked = "error";
 let parkedNote = "";
-const s = spawnSync(process.execPath, [scan, "--json", "--root", repoRoot], { encoding: "utf8" });
+const s = spawnSync(process.execPath, [scan, "--json", "--root", repoRoot], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 if (s.status === 0 || s.status === 1) {
   try {
     const unsigned = JSON.parse(s.stdout).unsigned;
@@ -100,7 +100,7 @@ if (s.status === 0 || s.status === 1) {
 if (parked === "error") {
   // One line of plain text: it sits after the fixed "Note: scan-parked: " prefix, so it cannot open a heading or a field.
   const firstLine = String(s.stderr ?? "").split(/\r?\n/).map((l) => l.replace(/[\x00-\x1f\x7f]+/g, " ").trim()).find(Boolean);
-  const why = s.error ? "could not start" : s.signal ? `signal ${s.signal}` : `exit ${s.status}`;
+  const why = s.error ? (s.error.code === "ENOBUFS" ? "more than 64 MiB of output" : "could not start") : s.signal ? `signal ${s.signal}` : `exit ${s.status}`;
   parkedNote = (firstLine ?? why).slice(0, 300);
   console.error(`gate-checks: scan-parked: ${parkedNote}`);
 }
@@ -127,8 +127,7 @@ const record = [
 ].join("\n");
 
 const fields = readMission();
-const old = fields.notes ?? "";
-fields.notes = old ? `${old}${old.endsWith("\n") ? "\n" : "\n\n"}${record}` : record;
+fields.notes = appendRecord(fields.notes, record);
 writeFileSync(join(missionDir, "mission.yaml"), dumpEntity("mission", fields), "utf8");
 console.log(record);
 process.exit(green ? 0 : 1);

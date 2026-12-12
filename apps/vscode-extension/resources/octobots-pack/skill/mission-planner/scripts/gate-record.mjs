@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { dumpEntity, readEntity, resolveEntityFile } from "./entity-io.mjs";
-import { headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
+import { appendRecord, headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
 
 // Write the `## Completion gate (<ISO>)` record into a mission's notes from the agent's QA and review
 // results. This script is the only writer of that record, so no agent writes its text by hand.
@@ -103,7 +103,6 @@ const record = [
   `Review: stillOpen=${stillOpen}`,
   ...(values.note ?? []).map((n) => `Note: ${n.replace(/\s+/g, " ").trim()}`),
 ].join("\n");
-const old = fields.notes ?? "";
-fields.notes = old ? `${old}${old.endsWith("\n") ? "\n" : "\n\n"}${record}` : record;
+fields.notes = appendRecord(fields.notes, record);
 writeFileSync(join(missionDir, "mission.yaml"), dumpEntity("mission", fields), "utf8");
 console.log(record);

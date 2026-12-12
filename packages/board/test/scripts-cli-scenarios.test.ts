@@ -2392,7 +2392,7 @@ describe("at-rest warning: a done mission with no green Completion gate record",
     expect(msgs.some((m) => m.includes('mission "M2 - Old"'))).toBe(true);
   });
 
-  it("a mission unreadable as mission.md does not hide the findings for the others", () => {
+  it("an unreadable mission.yaml does not hide the findings for the other missions", () => {
     doneMission("");
     const c2 = createCampaign(boardRoot, { name: "Other" });
     const m2 = createMission(boardRoot, c2.id, { title: "M2 - Broken", acceptanceCriteria: "- [ ] x" });
