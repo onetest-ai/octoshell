@@ -131,22 +131,25 @@ describe("HEADINGS", () => {
 });
 
 describe("latestRecord", () => {
-  it("returns the record with the latest timestamp, even when it is written above an earlier one", () => {
-    const notes = [
-      "intro",
-      completionRecord("2026-11-27T12:00:00Z", "b".repeat(40), { verdict: "red" }),
-      "",
-      completionRecord("2026-11-27T10:00:00Z", "a".repeat(40)),
-    ].join("\n");
-    const r = guard.latestRecord(notes, "Completion gate");
-    expect(r?.at).toBe("2026-11-27T12:00:00Z");
+  it("the last record in the notes wins, whatever its timestamp (C6)", () => {
+    const notes = [gateRecord("2099-01-01T00:00:00Z", "a".repeat(40), "green"), "", gateRecord("2026-11-27T10:00:00Z", "b".repeat(40), "red")].join("\n");
+    const r = guard.latestRecord(notes, "Gate checks");
     expect(r?.fields.verdict).toBe("red");
-    expect(r?.fields.commit).toBe("b".repeat(40));
+    expect(r?.at).toBe("2026-11-27T10:00:00Z");
   });
 
-  it("on a timestamp tie, the record lower in the notes wins", () => {
-    const notes = [gateRecord("2026-11-27T10:00:00Z", "a".repeat(40), "red"), gateRecord("2026-11-27T10:00:00Z", "b".repeat(40))].join("\n");
-    expect(guard.latestRecord(notes, "Gate checks")?.fields.verdict).toBe("green");
+  it("a record inside a fenced block is no record (C5)", () => {
+    for (const fence of ["```", "~~~", "````"]) {
+      const notes = ["Example:", fence, gateRecord("2026-11-27T10:00:00Z", "a".repeat(40), "green"), fence].join("\n");
+      expect(guard.latestRecord(notes, "Gate checks")).toBeNull();
+    }
+  });
+
+  it("a fenced ## line does not end the record around it, and a real record after a fence counts (C5)", () => {
+    const notes = [gateRecord("2026-11-27T10:00:00Z", "a".repeat(40), "red"), "```", "## not a heading", "Verdict: green", "```", "Note: after"].join("\n");
+    const r = guard.latestRecord(notes, "Gate checks");
+    expect(r?.fields.verdict).toBe("red");
+    expect(r?.lines).toContain("Note: after");
   });
 
   it("never matches an override record or a legacy `: GREEN` heading as a Completion gate", () => {
@@ -409,15 +412,40 @@ describe("atRestWarning", () => {
     expect(guard.atRestWarning(done(completionRecord("2026-11-27T10:30:00Z", "a".repeat(40), { verdict: "red" })))).toEqual(expect.any(String));
   });
 
-  it("is null with a legacy GREEN heading, an override, or a green record of any age", () => {
-    expect(guard.atRestWarning(done("## Completion gate (2026-10-05): GREEN — all good"))).toBeNull();
+  it("is null with an override, or a green record of any age", () => {
     expect(guard.atRestWarning(done("## Completion gate overridden (2026-11-27T11:00:00Z)\nwhy"))).toBeNull();
     expect(guard.atRestWarning(done(completionRecord("2020-01-01T00:00:00Z", "0".repeat(40))))).toBeNull();
-    const greenThenRed = [
-      completionRecord("2026-11-27T10:00:00Z", "a".repeat(40)),
-      completionRecord("2026-11-27T12:00:00Z", "a".repeat(40), { verdict: "red" }),
-    ].join("\n");
-    expect(guard.atRestWarning(done(greenThenRed))).toBeNull();
+  });
+
+  const LEGACY: [string, boolean][] = [
+    ["## Completion gate (2026-10-08): GREEN", false],
+    ["## Completion gate (2026-10-08) - GREEN", false],
+    ["## Completion gate (2026-10-09), green", false],
+    ["## Mission completion gate (2026-10-27) — GREEN", false],
+    ["## Mission-completion gate (2026-10-09), GREEN. All checks pass", false],
+    ["## Completion gate 2026-10-15: GREEN (lint, tests)", false],
+    ["## Completion gate — GREEN (2026-10-20, Max)", false],
+    ["## Completion gate, 2026-10-22: GREEN", false],
+    ["## Mission completion gate (2026-10-23): GREEN except a flaky e2e", false],
+    ["## Completion gate (2026-11-27): GREEN? NO, RED", true],
+    ["## Completion gate (2026-11-27): not green", true],
+    ["## Completion gate overridden by hand: GREEN", true],
+    ["### Completion gate (2026-10-08): GREEN", true],
+    ["```\n## Completion gate (2026-10-08): GREEN\n```", true],
+    ["## Completion gate (2026-10-08): GREEN\n\n## Completion gate (2026-10-09): RED", true],
+    ["## Completion gate (2026-10-08): RED\n\n## Completion gate (2026-10-09): GREEN", false],
+    ["## Completion gate (2026-10-08): GREEN\n\n## Completion gate notes\nfollow-ups", false],
+  ];
+  it.each(LEGACY)("legacy heading %j warns: %s", (notes, warns) => {
+    expect(guard.atRestWarning(done(notes)) !== null).toBe(warns);
+  });
+
+  it("the last completion event decides (document order)", () => {
+    const green = completionRecord("2026-11-27T10:00:00Z", "a".repeat(40));
+    const red = completionRecord("2026-11-27T12:00:00Z", "a".repeat(40), { verdict: "red" });
+    expect(guard.atRestWarning(done([green, red].join("\n\n")))).toEqual(expect.any(String));
+    expect(guard.atRestWarning(done([red, "## Completion gate overridden (2026-11-27T11:00:00Z)\nwhy"].join("\n\n")))).toBeNull();
+    expect(guard.atRestWarning(done(["## Completion gate (2026-10-08): GREEN", red].join("\n\n")))).toEqual(expect.any(String));
   });
 
   it("is null for a mission that is not done", () => {

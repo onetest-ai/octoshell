@@ -4,7 +4,8 @@
 //
 // Records live in a mission's `notes`. A record starts at a column-0 heading
 // `## <heading> (<ISO-8601 UTC>)` and ends at the next column-0 `## ` line or the end of the notes.
-// Among several records under one heading, the latest timestamp wins; on a tie, the lower one wins.
+// Among several records under one heading, the last record in the notes wins; the timestamp is for
+// display. Lines inside a fenced code block are neither headings nor fields.
 // A record is current when its Commit exists and the working tree matches it outside the board
 // (`git diff --quiet <commit> -- . ':(exclude,literal)<board>'`). Any git error means not current.
 import { execFileSync } from "node:child_process";
@@ -18,16 +19,45 @@ export const HEADINGS = { gate: "Gate checks", completion: "Completion gate", ov
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const COMMIT_RE = /^[0-9a-f]{40}$/;
-const LEGACY_GREEN_RE = /^## Completion gate \([^)\n]*\):[ \t]*GREEN/m;
+const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+const LEGACY_HEAD_RE = /^##\s+(?:Mission[- ])?completion gate\b/i;
+const LEGACY_GREEN_RE = /^##\s+(?:Mission[- ])?completion gate\b.*\bGREEN\b/i;
+const NOT_GREEN_RE = /overridden|GREEN\?|not green/i;
+const headRe = (heading) => new RegExp(`^## ${escapeRe(heading)} \\((\\d{4}-\\d{2}-\\d{2}T[\\d:]+Z)\\)[ \\t]*$`);
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** The notes' lines in order, minus fenced code blocks and their fence lines. */
+function* outsideFences(notes) {
+  let fence = null;
+  for (const line of String(notes ?? "").split(/\r?\n/)) {
+    const m = FENCE.exec(line);
+    if (fence) {
+      if (m && m[1][0] === fence) fence = null;
+      continue;
+    }
+    if (m) {
+      fence = m[1][0];
+      continue;
+    }
+    yield line;
+  }
+}
+
+/** Fold a `Key: value` line into `fields` (first one wins). */
+function addField(fields, text) {
+  const f = /^([A-Za-z]+):[ \t]?(.*)$/.exec(text);
+  if (!f) return;
+  const key = f[1].toLowerCase();
+  if (!(key in fields)) fields[key] = f[2].trim();
+}
+
 /** Every record under `heading`, in notes order: `{ at, fields, lines }`. */
 function recordsOf(notes, heading) {
-  const head = new RegExp(`^## ${escapeRe(heading)} \\((\\d{4}-\\d{2}-\\d{2}T[\\d:]+Z)\\)[ \\t]*$`);
+  const head = headRe(heading);
   const out = [];
   let cur = null;
-  for (const line of String(notes ?? "").split(/\r?\n/)) {
+  for (const line of outsideFences(notes)) {
     if (line.startsWith("## ")) {
       const m = head.exec(line);
       cur = m ? { at: m[1], fields: {}, lines: [] } : null;
@@ -37,27 +67,14 @@ function recordsOf(notes, heading) {
     if (!cur) continue;
     const text = line.trimEnd();
     cur.lines.push(text);
-    const f = /^([A-Za-z]+):[ \t]?(.*)$/.exec(text);
-    if (f) {
-      const key = f[1].toLowerCase();
-      if (!(key in cur.fields)) cur.fields[key] = f[2].trim();
-    }
+    addField(cur.fields, text);
   }
   return out;
 }
 
-const timeOf = (at) => {
-  const t = Date.parse(at);
-  return Number.isNaN(t) ? -Infinity : t;
-};
-
-/** The latest record under `heading`, or null. Field keys are the lowercased line keys. */
+/** The last record under `heading` in the notes, or null. Field keys are the lowercased line keys. */
 export function latestRecord(notes, heading) {
-  let best = null;
-  for (const r of recordsOf(notes, heading)) {
-    if (!best || timeOf(r.at) >= timeOf(best.at)) best = r;
-  }
-  return best;
+  return recordsOf(notes, heading).at(-1) ?? null;
 }
 
 /** True when the notes hold a `## Completion gate overridden (<ISO>)` record. */
@@ -283,14 +300,45 @@ export function doneProblems({ missionDir, fields, campaignDir = join(missionDir
   return problems;
 }
 
+/** The completion events in notes order, each `"green"`, `"red"` or `"override"`. */
+function completionEvents(notes) {
+  const events = [];
+  const completion = headRe(HEADINGS.completion);
+  const override = headRe(HEADINGS.override);
+  let open = null; // a new-format record still collecting its Verdict
+  for (const line of outsideFences(notes)) {
+    if (line.startsWith("## ")) {
+      open = null;
+      if (completion.test(line)) {
+        open = { kind: "red", seen: false };
+        events.push(open);
+      } else if (override.test(line)) {
+        events.push({ kind: "override" });
+      } else if (LEGACY_GREEN_RE.test(line) && !NOT_GREEN_RE.test(line)) {
+        events.push({ kind: "green" });
+      } else if (LEGACY_HEAD_RE.test(line) && (/\b(RED|FAIL\w*)\b/i.test(line) || NOT_GREEN_RE.test(line))) {
+        events.push({ kind: "red" });
+      }
+      continue;
+    }
+    if (open && !open.seen) {
+      const f = /^Verdict:[ \t]?(.*)$/.exec(line.trimEnd());
+      if (f) {
+        open.seen = true;
+        open.kind = f[1].trim() === "green" ? "green" : "red";
+      }
+    }
+  }
+  return events;
+}
+
 /**
- * A warning for a done mission whose notes hold no green Completion gate record (any age), no
- * legacy `## Completion gate (…): GREEN` heading and no override; else null. Presence only.
+ * A warning for a done mission whose last completion event in the notes is neither green nor an
+ * override: a new-format record, a legacy `## Completion gate … GREEN` heading, or an override.
  */
 export function atRestWarning(fields) {
   if (mapBoardStatus(fields?.status ?? "") !== "done") return null;
-  const notes = fields.notes ?? "";
-  if (recordsOf(notes, HEADINGS.completion).some((r) => r.fields.verdict === "green")) return null;
-  if (LEGACY_GREEN_RE.test(notes) || hasOverride(notes)) return null;
+  const last = completionEvents(fields.notes ?? "").at(-1);
+  if (last && last.kind !== "red") return null;
   return `mission "${fields.name ?? ""}" is done but has no green Completion gate record; run the mission-completion-gate skill, or record why with set-status.js --force=<reason>`;
 }
