@@ -287,10 +287,18 @@ export function readEntity(file, format) {
   return format === "yaml" ? loadEntity(text) : loadEntityMd(text);
 }
 
-/** Read just an entity folder's name (for matching by title). Prefers yaml, falls back to md heading. */
+/** Read just an entity folder's name (for matching by title). Prefers yaml, falls back to md heading. A yaml that cannot be read throws its own error with `file` set to the path. */
 export function entityName(dir, kind) {
   const y = join(dir, `${kind}.yaml`);
-  if (existsSync(y)) return loadEntity(readFileSync(y, "utf8")).name;
+  if (existsSync(y)) {
+    try {
+      return loadEntity(readFileSync(y, "utf8")).name;
+    } catch (e) {
+      // The same error, now saying which file it came from (set-status.js names it).
+      if (e && typeof e === "object" && !("file" in e)) e.file = y;
+      throw e;
+    }
+  }
   const m = join(dir, `${kind}.md`);
   if (existsSync(m)) {
     const h = /^#\s+(.+?)\s*$/m.exec(readFileSync(m, "utf8"));

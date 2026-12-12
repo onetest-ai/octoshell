@@ -2258,7 +2258,19 @@ describe("set-status.js mission done guard", () => {
     writeFileSync(f.missionFile, "name: [unclosed\n");
     const r = run([f.dir, "M1 - Auth", "done"]);
     expect(r.status).toBe(2);
-    expect(r.stderr.trim()).toMatch(/^set-status: cannot read an entity file under .*: [^\n]+$/);
+    expect(r.stderr.trim()).toMatch(/^set-status: cannot read .*mission\.yaml: [^\n]+$/);
+  });
+
+  it("a broken sibling mission is the file named (M2)", () => {
+    const f = fixture();
+    const sibDir = join(dirname(f.missionDir), "aa-broken");
+    cpSync(f.missionDir, sibDir, { recursive: true });
+    const sibFile = join(sibDir, "mission.yaml");
+    writeFileSync(sibFile, "name: [unclosed\n");
+    const r = run([f.dir, "M1 - Auth", "done"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr.trim()).toMatch(new RegExp(`^set-status: cannot read ${sibFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: [^\\n]+$`));
+    expect(r.stderr).not.toContain(f.missionFile);
   });
 
   describe("a pending pack reconcile (H6)", () => {

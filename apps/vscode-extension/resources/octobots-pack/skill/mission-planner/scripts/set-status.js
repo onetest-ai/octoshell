@@ -70,7 +70,7 @@ let match;
 try {
   match = resolveStatusTarget(arg, title);
 } catch (e) {
-  console.error(`set-status: cannot read an entity file under ${arg}: ${String(e?.message ?? e).split("\n")[0]}`);
+  console.error(`set-status: cannot read ${e?.file ? e.file : `an entity file under ${arg}`}: ${String(e?.message ?? e).split("\n")[0]}`);
   process.exit(2);
 }
 if (!match) {
