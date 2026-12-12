@@ -530,20 +530,24 @@ are guarded:
   (exit 3, nothing written) unless all five checks hold:
   1. **tasks:** every task in the mission's `tasks/` is `done` or `cancelled`;
   2. **criteria:** every mission acceptance criterion is ticked (tick each one with
-     `set-criterion.js <mission-dir> check <n>` after QA verifies it);
+     `set-criterion.js <mission-dir> check <n>` after QA verifies it), and there is at least one: a
+     mission with no acceptance criteria is refused;
   3. **tests:** every `TC-*.md` in `<campaign>/tests/m<n>/` has frontmatter `status: pass` (no
-     folder, or no TC files, passes);
+     folder, or no TC files, passes; a folder that cannot be read does not);
   4. **gate checks:** the latest `## Gate checks` record in the mission notes is green and current;
   5. **completion gate:** the latest `## Completion gate` record is green and current, its QA count
      covers every current criterion, and its review line reads `stillOpen=0`.
 
+  "Latest" means last in the notes, whatever its timestamp: a red record after a green one refuses.
+  Records inside a fenced code block are examples and do not count.
   "Current" means the record's commit exists and no tracked file outside the board (`.octobots/`)
   differs from it, committed or not. Checks 4 and 5 need the mission to be in a git repository;
   outside one the guard cannot check them, and only the override gets past. A refusal lists every
   failing check, then the next step for each, with the real script paths. The extension's status
-  dropdown runs the same check and offers "Mark done anyway". Re-running `done` on a mission that is
-  already `done` writes nothing (`unchanged`), and warns when its notes hold no green completion
-  record.
+  dropdown runs the same check and offers "Mark done anyway". Exit 2 means the checks
+  could not run (say, a mission file that cannot be read); fix that first, since `--force` does not
+  skip it. Re-running `done` on a mission that is already `done` writes nothing (`unchanged`), and
+  warns when the last completion record in its notes is neither green nor an override.
 
 **The override.** `set-status.js <campaign-dir> "<M<n> - name>" done --force=<reason>` marks the
 mission done despite the failed checks. In the same write it appends a
@@ -556,15 +560,17 @@ guard the move hits: the plan review on `executing`, the completion guard on `do
 
 - `node .claude/skills/mission-planner/scripts/gate-checks.mjs <mission-dir>` runs the `coverage:`
   lane from `AGENTS.md § Test lanes` and the parked-test scan, then appends
-  `## Gate checks (<time>)`. Exit 0 green, 1 red, 2 usage, 3 refused.
+  `## Gate checks (<time>)`. Exit 0 green, 1 red, 2 usage or an unreadable mission, 3 refused.
 - `node .claude/skills/mission-planner/scripts/gate-record.mjs <mission-dir> --verdict green|red|pending-human --qa <n>/<m> --still-open <k> [--note <text>]...`
   appends `## Completion gate (<time>)` from the gate's QA and review results. `--qa` is the
   criteria QA passed out of the mission's criteria. `--still-open` is the blocking review findings
   still open after the fix round; leftovers filed as board bugs do not count. Green is refused unless
-  n = m = the mission's criterion count and k = 0. Exit 0 written, 2 usage, 3 refused.
+  n = m = the mission's criterion count and k = 0; a mission with no criteria never gets a green.
+  Exit 0 written, 2 usage or an unreadable mission, 3 refused.
 
-Both refuse (exit 3) outside a git repository, or while tracked files outside `.octobots/` have
-uncommitted changes: commit first, because a record taken on uncommitted code can never be current.
+Both refuse (exit 3) outside a git repository, when git is not on the PATH, or while tracked files
+outside `.octobots/` have uncommitted changes: commit first, because a record taken on uncommitted
+code can never be current.
 
 **How to act:** to complete a mission, run the **mission-completion-gate** skill. It writes both
 records, ticks the criteria, and marks the mission `done`. The order is: tasks merged → gate → done

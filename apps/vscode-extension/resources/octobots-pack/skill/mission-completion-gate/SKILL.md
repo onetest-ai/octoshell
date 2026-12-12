@@ -18,8 +18,8 @@ done until this gate is green.
 >
 > Marking a mission `done` is guarded (see mission-planner, *Setting status on a mission*).
 > `set-status.js <campaign-dir> "<M<n> - name>" done`, and the extension's status dropdown, refuse
-> until every task of the mission is `done` or `cancelled`, every mission criterion is ticked, every
-> test case in `tests/m<n>/` is `status: pass`, and the latest `## Gate checks` and
+> until every task of the mission is `done` or `cancelled`, the mission has criteria and every one is
+> ticked, every test case in `tests/m<n>/` is `status: pass`, and the latest `## Gate checks` and
 > `## Completion gate` records are green and current. This gate writes those two records with
 > scripts: `gate-checks.mjs` at the end of phase 1, and `gate-record.mjs` at the end of phase 3.
 > Never write record text by hand. "Current" means the record's commit exists and no code outside
@@ -111,13 +111,13 @@ dispatches the addressee with them, and then hands the answers back in a follow-
    `timeout: 600000`: `node .claude/skills/mission-planner/scripts/gate-checks.mjs <mission-dir>`.
    It runs the coverage lane from `AGENTS.md § Test lanes` and the parked-test scan, then appends a
    `## Gate checks (<time>)` record to the mission notes. Exit 0 is green. Exit 1 is red: phase 1 is
-   not green, so fix and run it again. Exit 3 is a refusal: either there are uncommitted tracked
+   not green, so fix and run it again. Exit 3 is a refusal: there are uncommitted tracked
    changes outside `.octobots/` (commit the mission's own changes first, because a record taken on
-   uncommitted code can never be current; see *Changes that are not the mission's* below), or the
-   mission is not in a git repository. Outside git the guard cannot check any record, and you may not
-   use `--force` yourself: stop and ask the user. Only their override gets past it:
+   uncommitted code can never be current; see *Changes that are not the mission's* below), git is
+   not on the PATH (install it, then run again), or the mission is not in a git repository. Outside
+   git the guard cannot check any record, and you may not use `--force` yourself: stop and ask the user. Only their override gets past it:
    `set-status.js <campaign-dir> "<M<n> - name>" done --force=<reason>`, or the status dropdown's
-   "Mark done anyway". Without a coverage lane it warns and records only the parked-test scan. If the
+   "Mark done anyway". Exit 2 means the mission could not be read: fix its file and run again. Without a coverage lane it warns and records only the parked-test scan. If the
    coverage lane runs longer than 10 minutes, ask the person to run the same command in a terminal.
    **Changes that are not the mission's.** The exit-3 list can hold tracked changes the mission did
    not make: the user's own edits, or a pack upgrade that touched tracked `.claude/` files. Never
@@ -160,16 +160,19 @@ dispatches the addressee with them, and then hands the answers back in a follow-
      gate.
    - `--verdict pending-human` when a criterion needs a person to check it (a manual or visual check
      the agents cannot make). Move the mission to `awaiting approval` and tell the user what to
-     check. When the person has checked, record again with `--verdict green --qa <m>/<m>` (the
-     person's check counts) and `--note "human check: <who>, <what was checked>"`. The latest record
-     wins. Then continue: run phase 4 if it has not run yet, then phase 5 (tick the criteria, then
-     mark the mission `done`). The mission does not stay in `awaiting approval`.
+     check, then **wait for the person**: do not rerun phases 2-3, and do not record green before they
+     have checked. When the person has checked, record again with `--verdict green --qa <m>/<m>` (the
+     person's check counts) and `--note "human check: <who>, <what was checked>"`. The last record in
+     the notes wins. Then continue: run phase 4 if it has not run yet, then phase 5 (tick the
+     criteria, then mark the mission `done`). The mission does not stay in `awaiting approval`.
    - `--note` (repeatable) carries the phase results worth keeping, such as the coverage % and the
      Sage verdict per criterion.
    It appends a `## Completion gate (<time>)` record to the mission notes. Exit 3 is a refusal:
    uncommitted tracked changes outside `.octobots/` (commit the mission's own changes first, and set
    aside any that are not the mission's as phase 1 says), no git repository (stop and ask the user,
-   as phase 1 says), or a green verdict whose numbers do not match.
+   as phase 1 says), git not on the PATH, or a green verdict whose numbers do not match or whose
+   mission has no acceptance criteria (agree them with the user, add them with
+   `set-criterion.js <mission-dir> add "<criterion>"`, then run QA on them).
 4. **Tokenomics capture (non-blocking)**: dispatch a general-purpose agent (`model: sonnet`), or run
    it in the main loop, since it is two commands with no judgment involved:
    `node .octobots/tokenomics/run.mjs` and `node .octobots/tokenomics/backfill-worklog-sha.mjs`.

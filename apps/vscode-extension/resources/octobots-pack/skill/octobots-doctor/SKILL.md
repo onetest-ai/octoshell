@@ -293,10 +293,12 @@ of AGENTS.md or CLAUDE.md. When the user declines, record the `lanes` entry in
 ## 10. A done mission with no Completion gate record
 
 `doctor.js` and `validate.js` warn `mission "<title>" is done but has no green Completion gate record`
-when a done mission's notes hold no green `## Completion gate (...)` record, no legacy
-`## Completion gate (...): GREEN` heading and no `## Completion gate overridden (...)` record. Tell
-the user and let them choose. Either run the `mission-completion-gate` skill on the mission, so the
-gate writes its records; or, when the mission was closed before the gate existed (or closed by hand
+when the **last** completion event in a done mission's notes is neither green nor an override. An event
+is a `## Completion gate (...)` record, a legacy `## Completion gate ... GREEN` (or RED) heading, or a
+`## Completion gate overridden (...)` record. So a green followed by a later red warns, and so do notes
+with no event at all. Examples inside a fenced code block do not count. `doctor.js` starts its finding
+with the mission's path on the board (`campaigns/<c>/missions/<m>: ...`). Tell the user and let them
+choose. Either run the `mission-completion-gate` skill on the mission, so the gate writes its records; or, when the mission was closed before the gate existed (or closed by hand
 on purpose), record why with
 `node .claude/skills/mission-planner/scripts/set-status.js <campaign-dir> "<title>" done --force=<reason>`.
 The status stays done; the script records `## Completion gate overridden (...)` in the notes, and the
