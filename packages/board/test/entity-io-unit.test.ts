@@ -103,7 +103,7 @@ describe("loadEntity tolerates malformed yaml shapes", () => {
     expect(f.notes).toBeUndefined();
   });
 
-  it("drops criteria and documents that are not objects of the right shape", () => {
+  it("reads a plain-string criterion, and only the documents that have a target", () => {
     const f = io.loadEntity(
       [
         "name: T1.1 - JWT",
@@ -118,19 +118,22 @@ describe("loadEntity tolerates malformed yaml shapes", () => {
         "    target: docs/b.md",
       ].join("\n"),
     );
-    expect(f.acceptanceCriteria).toEqual([{ text: "real one", done: true }]);
-    // A document with no target is dropped; one with no label falls back to its target.
+    expect(f.acceptanceCriteria).toEqual([
+      { text: "plain string", done: false },
+      { text: "real one", done: true },
+    ]);
+    // A document with no target is not a link (a write still keeps it); one with no label falls back to its target.
     expect(f.documents).toEqual([
       { label: "docs/a.md", target: "docs/a.md" },
       { label: "named", target: "docs/b.md" },
     ]);
   });
 
-  it("coerces non-string scalars and ignores a non-list criteria key", () => {
+  it("coerces non-string scalars and reads a lone text as one criterion", () => {
     const f = io.loadEntity("name: 42\ndescription: true\nacceptance_criteria: nope\n");
     expect(f.name).toBe("42");
     expect(f.description).toBe("true");
-    expect(f.acceptanceCriteria).toEqual([]);
+    expect(f.acceptanceCriteria).toEqual([{ text: "nope", done: false }]);
   });
 
   it("keeps every tokenomics value, including nested blocks", () => {

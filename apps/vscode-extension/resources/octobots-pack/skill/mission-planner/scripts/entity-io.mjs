@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, basename, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { load as yamlLoad, dump as yamlDump } from "./vendor/js-yaml.mjs";
+import { load as yamlLoad, dump as yamlDump, FAILSAFE_SCHEMA } from "./vendor/js-yaml.mjs";
 
 /** The four YAML entity kinds (workflow is a `.js` script, not an entity file). */
 export const ENTITY_KINDS = ["campaign", "mission", "task", "bug"];
@@ -103,26 +103,103 @@ function carryForward(raw) {
   }
   return out;
 }
-function parseCriteria(v) {
-  if (!Array.isArray(v)) return [];
-  const out = [];
-  for (const item of v) {
-    if (item && typeof item === "object" && "text" in item) {
-      out.push({ text: asString(item.text), done: Boolean(item.done), ...restOf(item, ["text", "done"]) });
+/** A plain YAML map, as opposed to a list, a date or a scalar. */
+function isMap(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
+}
+/** A value as one line of readable text: `key: value` pairs for a map, so nothing in it is lost. */
+function describeValue(v) {
+  if (v === null || typeof v !== "object" || v instanceof Date) return asString(v);
+  if (Array.isArray(v)) return JSON.stringify(v);
+  return Object.entries(v)
+    .map(([k, x]) => `${k}: ${x !== null && typeof x === "object" ? JSON.stringify(x) : asString(x)}`.trim())
+    .join("; ");
+}
+
+/**
+ * One criterion from whatever was written, or null when there is nothing in it. The shape is
+ * `{ text, done }`, but people and agents also write a plain string (`- [x] done` ticks included) or an
+ * unquoted `Given a: b`, which YAML reads as a map. Dropping those deleted them at the next write.
+ * `src` is the same item with its scalars as typed (`1.10`, `null`), for turning into text.
+ */
+function parseCriterion(item, src = item) {
+  if (isMap(item)) {
+    const from = isMap(src) ? src : item;
+    const done = Boolean(item.done);
+    if ("text" in item) {
+      return { text: item.text == null ? "" : describeValue(from.text), done, ...restOf(item, ["text", "done"]) };
     }
+    const keys = Object.keys(item);
+    const values = Object.values(item);
+    // A string an older dump spread into { 0: "a", 1: "b", ... }.
+    if (keys.length && keys.every((k, i) => k === String(i)) && values.every((v) => typeof v === "string" && v.length === 1)) {
+      return parseCriterion(values.join(""));
+    }
+    // `AC1: { text, done }`: a criterion under its own label.
+    const [label = ""] = keys;
+    const inner = item[label];
+    if (keys.length === 1 && isMap(inner) && "text" in inner) {
+      const c = parseCriterion(inner, from[label]);
+      return { ...c, text: `${label}: ${c.text}` };
+    }
+    const text = describeValue(restOf(from, ["done"]));
+    return text ? { text, done } : null;
+  }
+  const s = describeValue(src).trim();
+  const box = /^(?:[-*]\s+)?\[([ xX])\]\s*([\s\S]*)$/.exec(s);
+  const text = box ? box[2] : s;
+  return text ? { text, done: box ? box[1] !== " " : false } : null;
+}
+
+/** A text block as items: each bullet or checkbox line starts one, and any other line continues the one above. */
+function blockItems(s) {
+  const out = [];
+  for (const line of s.split(/\r?\n/)) {
+    if (!out.length || /^\s*(?:[-*]\s+|\[[ xX]\])/.test(line)) out.push(line.replace(/^\s*[-*]\s+/, ""));
+    else out[out.length - 1] += `\n${line.trimEnd()}`;
   }
   return out;
 }
-function parseDocuments(v) {
-  if (!Array.isArray(v)) return [];
-  const out = [];
-  for (const item of v) {
-    if (item && typeof item === "object" && "target" in item) {
-      const target = asString(item.target);
-      if (target) out.push({ label: asString(item.label) || target, target, ...restOf(item, ["label", "target"]) });
-    }
+
+/** The `acceptance_criteria` value as criteria: a list, or a text block, one scalar or a map in its place. */
+function parseCriteria(v, src = v) {
+  let pairs = [];
+  if (Array.isArray(v)) pairs = v.map((item, i) => [item, Array.isArray(src) ? src[i] : item]);
+  else if (typeof v === "string") pairs = blockItems(v).map((item) => [item, item]);
+  else if (isMap(v) && !("text" in v)) {
+    pairs = Object.entries(v).map(([k, x]) => [{ [k]: x }, { [k]: isMap(src) ? src[k] : x }]);
+  } else if (v != null) pairs = [[v, src]];
+  return pairs.map(([item, from]) => parseCriterion(item, from)).filter((c) => c !== null);
+}
+
+/** `parseCriteria` for a file, reading it a second time for the typed text only when an item is not `{ text: string }`. */
+function readCriteria(v, yaml) {
+  if (v == null || (Array.isArray(v) && v.every((item) => isMap(item) && typeof item.text === "string"))) return parseCriteria(v);
+  let src = v;
+  try {
+    src = yamlLoad(yaml, { schema: FAILSAFE_SCHEMA }).acceptance_criteria;
+  } catch {
+    // A tag that schema does not know: the typed values are the best text there is.
   }
-  return out;
+  return parseCriteria(v, src);
+}
+/** A `documents` item the board can read: a map with a target, or the target alone as a plain string. */
+function parseDocument(item) {
+  if (typeof item === "string" && item.trim()) return { label: item.trim(), target: item.trim() };
+  if (!item || typeof item !== "object" || !("target" in item)) return null;
+  // A target or label that is itself a map or list has no text form; left unread, it is written back as it was.
+  if ([item.target, item.label].some((x) => x !== null && typeof x === "object")) return null;
+  const target = asString(item.target);
+  if (!target) return null;
+  return { label: asString(item.label) || target, target, ...restOf(item, ["label", "target"]) };
+}
+function parseDocuments(v) {
+  return Array.isArray(v) ? v.map(parseDocument).filter((d) => d !== null) : [];
+}
+/** What `parseDocuments` could not read, so `dumpEntity` can write it back instead of deleting it. */
+function unreadDocuments(v) {
+  if (Array.isArray(v)) return v.filter((item) => !isEmptyish(item) && !parseDocument(item));
+  return isEmptyish(v) ? [] : [v];
 }
 function parseTokenomics(v) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
@@ -138,7 +215,7 @@ export function loadEntity(text) {
   return {
     name: asString(raw.name),
     description: asString(raw.description),
-    acceptanceCriteria: parseCriteria(raw.acceptance_criteria),
+    acceptanceCriteria: readCriteria(raw.acceptance_criteria, text),
     documents: parseDocuments(raw.documents),
     status: optString(raw.status),
     role: optString(raw.role),
@@ -171,15 +248,19 @@ export function dumpEntity(kind, f) {
     o.environment = f.environment ?? "";
   } else {
     // Spread the item's other keys back out — an agent may annotate a criterion (evidence, who
-    // verified it) and a rewrite must not strip that.
-    o.acceptance_criteria = (f.acceptanceCriteria ?? []).map((c) => ({
+    // verified it) and a rewrite must not strip that. `parseCriteria` again, because a caller may have
+    // pushed a bare string: spreading one wrote it out letter by letter.
+    o.acceptance_criteria = parseCriteria(f.acceptanceCriteria).map((c) => ({
       text: c.text,
       done: c.done,
       ...restOf(c, ["text", "done"]),
     }));
   }
   if (kind === "campaign" || kind === "mission") {
-    o.documents = (f.documents ?? []).map((d) => ({ label: d.label, target: d.target, ...restOf(d, ["label", "target"]) }));
+    o.documents = [
+      ...(f.documents ?? []).map((d) => ({ label: d.label, target: d.target, ...restOf(d, ["label", "target"]) })),
+      ...unreadDocuments(f.extra?.documents),
+    ];
   }
   if ((kind === "campaign" || kind === "mission" || kind === "task") && f.tokenomics && Object.keys(f.tokenomics).length) {
     o.tokenomics = f.tokenomics;
@@ -210,16 +291,34 @@ function mdSection(text, label) {
   const body = (ends.length ? rest.slice(0, Math.min(...ends)) : rest).trim();
   return /^_\(.*\)_$/.test(body) ? "" : body;
 }
+/** Twin of `parseChecklist` in packages/board/src/checklist.ts: an indented other line continues the item above it. */
+export function parseChecklist(s) {
+  const out = [];
+  let cur = null;
+  let blanks = 0;
+  for (const line of String(s ?? "").split(/\r?\n/)) {
+    if (line.trim() === "") {
+      blanks++;
+      continue;
+    }
+    const m = /^\s*-\s*\[([ xX])\]\s*([\s\S]*)$/.exec(line);
+    if (cur && !m && /^(?: {2}|\t)/.test(line)) {
+      cur.text += "\n".repeat(blanks + 1) + line.replace(/^(?: {2}|\t)/, "").replace(/^(\s*)\\(\\*-\s*\[[ xX]\])/, "$1$2").trimEnd();
+    } else {
+      cur = m ? { text: m[2].trim(), done: m[1] !== " " } : null;
+      if (cur) out.push(cur);
+    }
+    blanks = 0;
+  }
+  return out;
+}
 function loadEntityMd(text) {
   const f = emptyFields();
   const h = /^#\s+(.+?)\s*$/m.exec(text);
   f.name = h ? h[1].trim() : "";
   f.description = mdSection(text, "Description");
   const ac = mdSection(text, "Acceptance Criteria");
-  for (const line of ac.split("\n")) {
-    const m = line.match(/^\s*-\s*\[([ xX])\]\s*(.*)$/);
-    if (m) f.acceptanceCriteria.push({ text: (m[2] ?? "").trim(), done: (m[1] ?? " ").toLowerCase() === "x" });
-  }
+  f.acceptanceCriteria = parseChecklist(ac);
   const docs = mdSection(text, "Documents");
   for (const line of docs.split("\n")) {
     const m = line.match(/^\s*-\s*\[([^\]]*)\]\(([^)]+)\)/);

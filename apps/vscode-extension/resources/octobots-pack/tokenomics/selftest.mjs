@@ -141,7 +141,7 @@ status: active
 description: |-
   A synthetic mission used by the tokenomics self-test.
 
-  Tracker: aquanautica/vault#999
+  Tracker: acme/tracker#999
 acceptance_criteria:
   - text: first criterion
     done: true
@@ -175,7 +175,7 @@ tokenomics:
 ## Description
 A synthetic mission used by the tokenomics self-test.
 
-Tracker: aquanautica/vault#999
+Tracker: acme/tracker#999
 
 ## Acceptance Criteria
 - [x] first criterion
@@ -232,7 +232,7 @@ function runSuite(format) {
   check(tag("one mission row produced"), out.runs.length === 1, `got ${out.runs.length}`);
   check(tag("mission identified from the board"), row?._octobots.mission_id === "M1");
   check(tag("mission name read from the board"), row?._octobots.mission_name === "Demo mission", `got ${row?._octobots.mission_name}`);
-  check(tag("tracker used as work_item_ref"), row?.work_item_ref === "aquanautica/vault#999");
+  check(tag("tracker used as work_item_ref"), row?.work_item_ref === "acme/tracker#999");
 
   // 3 attributed orchestrator turns (req-1 counted once, req-2, req-3) + 2 subagents.
   check(tag("requestId dedupe applied"), row?.turns === 5, `turns=${row?.turns} (6 means the duplicate was double-counted)`);

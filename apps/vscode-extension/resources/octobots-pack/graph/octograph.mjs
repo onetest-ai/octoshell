@@ -3712,38 +3712,89 @@ function carryForward(raw) {
   }
   return out;
 }
-function parseCriteria(v) {
-  if (!Array.isArray(v))
-    return [];
-  const out = [];
-  for (const item of v) {
-    if (item && typeof item === "object" && "text" in item) {
-      out.push({
-        text: asString(item.text),
-        done: Boolean(item.done),
-        ...restOf(item, ["text", "done"])
-      });
+function isMap(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
+}
+function describeValue(v) {
+  if (v === null || typeof v !== "object" || v instanceof Date)
+    return asString(v);
+  if (Array.isArray(v))
+    return JSON.stringify(v);
+  return Object.entries(v).map(([k, x]) => `${k}: ${x !== null && typeof x === "object" ? JSON.stringify(x) : asString(x)}`.trim()).join("; ");
+}
+function parseCriterion(item, src = item) {
+  if (isMap(item)) {
+    const from = isMap(src) ? src : item;
+    const done = Boolean(item.done);
+    if ("text" in item) {
+      return { text: item.text == null ? "" : describeValue(from.text), done, ...restOf(item, ["text", "done"]) };
     }
+    const keys = Object.keys(item);
+    const values = Object.values(item);
+    if (keys.length && keys.every((k, i) => k === String(i)) && values.every((v) => typeof v === "string" && v.length === 1)) {
+      return parseCriterion(values.join(""));
+    }
+    const [label = ""] = keys;
+    const inner = item[label];
+    if (keys.length === 1 && isMap(inner) && "text" in inner) {
+      const c = parseCriterion(inner, from[label]);
+      return { ...c, text: `${label}: ${c.text}` };
+    }
+    const text2 = describeValue(restOf(from, ["done"]));
+    return text2 ? { text: text2, done } : null;
+  }
+  const s = describeValue(src).trim();
+  const box = /^(?:[-*]\s+)?\[([ xX])\]\s*([\s\S]*)$/.exec(s);
+  const text = box ? box[2] ?? "" : s;
+  return text ? { text, done: box ? box[1] !== " " : false } : null;
+}
+function blockItems(s) {
+  const out = [];
+  for (const line of s.split(/\r?\n/)) {
+    if (!out.length || /^\s*(?:[-*]\s+|\[[ xX]\])/.test(line))
+      out.push(line.replace(/^\s*[-*]\s+/, ""));
+    else
+      out[out.length - 1] += `
+${line.trimEnd()}`;
   }
   return out;
 }
-function parseDocuments(v) {
-  if (!Array.isArray(v))
-    return [];
-  const out = [];
-  for (const item of v) {
-    if (item && typeof item === "object" && "target" in item) {
-      const target = asString(item.target);
-      if (target) {
-        out.push({
-          label: asString(item.label) || target,
-          target,
-          ...restOf(item, ["label", "target"])
-        });
-      }
-    }
+function parseCriteria(v, src = v) {
+  let pairs = [];
+  if (Array.isArray(v))
+    pairs = v.map((item, i) => [item, Array.isArray(src) ? src[i] : item]);
+  else if (typeof v === "string")
+    pairs = blockItems(v).map((item) => [item, item]);
+  else if (isMap(v) && !("text" in v)) {
+    pairs = Object.entries(v).map(([k, x]) => [{ [k]: x }, { [k]: isMap(src) ? src[k] : x }]);
+  } else if (v != null)
+    pairs = [[v, src]];
+  return pairs.map(([item, from]) => parseCriterion(item, from)).filter((c) => c !== null);
+}
+function readCriteria(v, yaml) {
+  if (v == null || Array.isArray(v) && v.every((item) => isMap(item) && typeof item.text === "string"))
+    return parseCriteria(v);
+  let src = v;
+  try {
+    src = load(yaml, { schema: FAILSAFE_SCHEMA }).acceptance_criteria;
+  } catch {
   }
-  return out;
+  return parseCriteria(v, src);
+}
+function parseDocument(item) {
+  if (typeof item === "string" && item.trim())
+    return { label: item.trim(), target: item.trim() };
+  if (!item || typeof item !== "object" || !("target" in item))
+    return null;
+  if ([item.target, item.label].some((x) => x !== null && typeof x === "object"))
+    return null;
+  const target = asString(item.target);
+  if (!target)
+    return null;
+  return { label: asString(item.label) || target, target, ...restOf(item, ["label", "target"]) };
+}
+function parseDocuments(v) {
+  return Array.isArray(v) ? v.map(parseDocument).filter((d) => d !== null) : [];
 }
 function parseTokenomics(v) {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -3756,7 +3807,7 @@ function loadEntity(text) {
   return {
     name: asString(raw.name),
     description: asString(raw.description),
-    acceptanceCriteria: parseCriteria(raw.acceptance_criteria),
+    acceptanceCriteria: readCriteria(raw.acceptance_criteria, text),
     documents: parseDocuments(raw.documents),
     status: optString(raw.status),
     role: optString(raw.role),
@@ -3776,6 +3827,43 @@ function loadEntity(text) {
 // ../board/dist/board-model.js
 import { readdirSync as readdirSync5, readFileSync as readFileSync7, statSync as statSync4 } from "node:fs";
 import { basename as basename2, dirname as dirname2, join as join8 } from "node:path";
+
+// ../board/dist/checklist.js
+var CHECKBOX = /^\s*-\s*\[([ xX])\]\s*([\s\S]*)$/;
+var INDENT = /^(?: {2}|\t)/;
+var ESCAPABLE = /^(\s*)(\\*-\s*\[[ xX]\])/;
+var ESCAPED = /^(\s*)\\(\\*-\s*\[[ xX]\])/;
+var checkboxStart = (line) => {
+  const m = CHECKBOX.exec(line);
+  return m ? { text: (m[2] ?? "").trim(), done: (m[1] ?? " ").toLowerCase() === "x" } : null;
+};
+function renderChecklist(items) {
+  return items.map(({ text, done }) => {
+    const [first = "", ...rest] = text.trim().split(/\r?\n/);
+    const more = rest.map((l) => l.trim() === "" ? "" : `  ${l.replace(ESCAPABLE, "$1\\$2")}`);
+    return [`- [${done ? "x" : " "}] ${first}`, ...more].join("\n");
+  }).join("\n");
+}
+function parseChecklist(s, start = checkboxStart) {
+  const out = [];
+  let cur = null;
+  let blanks = 0;
+  for (const line of (s ?? "").split(/\r?\n/)) {
+    if (line.trim() === "") {
+      blanks++;
+      continue;
+    }
+    if (cur && INDENT.test(line) && !CHECKBOX.test(line)) {
+      cur.text += "\n".repeat(blanks + 1) + line.replace(INDENT, "").replace(ESCAPED, "$1$2").trimEnd();
+    } else {
+      cur = start(line);
+      if (cur)
+        out.push(cur);
+    }
+    blanks = 0;
+  }
+  return out;
+}
 
 // ../board/dist/test-cases.js
 import { readdirSync as readdirSync4, statSync as statSync3 } from "node:fs";
@@ -4115,7 +4203,7 @@ var BoardModel = class {
           updatedAt: mRead.mtime
         };
         this.missions.set(mId, mission);
-        this.missionCriteria.set(mId, mf.criteria ? mf.criteria.map((c) => c.text) : checklistTexts(mf.acceptanceCriteria));
+        this.missionCriteria.set(mId, mf.criteria ? mf.criteria.map((c) => c.text) : parseChecklist(mf.acceptanceCriteria).map((c) => c.text));
         this.missionByFolder.set(mFolder, mId);
         this.missionsByCampaign.get(cId).push(mId);
         this.tasksByMission.set(mId, []);
@@ -4331,12 +4419,6 @@ function safeMtime(path) {
     return Date.now();
   }
 }
-function checklistTexts(s) {
-  return s.split("\n").map((l) => /^- \[[ xX]\] (.*)$/.exec(l)?.[1]).filter((t) => t !== void 0);
-}
-function renderCriteria(cs) {
-  return cs.map((c) => `- [${c.done ? "x" : " "}] ${c.text}`).join("\n");
-}
 function resolveStatus(raw) {
   if (!raw)
     return "draft";
@@ -4357,7 +4439,7 @@ function readEntity(root, folderPath, kind) {
       fields: {
         name: f.name,
         description: f.description,
-        acceptanceCriteria: renderCriteria(f.acceptanceCriteria),
+        acceptanceCriteria: renderChecklist(f.acceptanceCriteria),
         criteria: f.acceptanceCriteria,
         ownStatus: resolveStatus(f.status),
         role: f.role,
@@ -4424,17 +4506,11 @@ var RIO = token("Rio", "");
 
 // ../board/dist/write.js
 function parseCriteriaString(s) {
-  const out = [];
-  for (const line of (s ?? "").split("\n")) {
-    const m = line.match(/^\s*-\s*\[([ xX])\]\s*(.*)$/);
-    if (m)
-      out.push({ text: (m[2] ?? "").trim(), done: (m[1] ?? " ").toLowerCase() === "x" });
-  }
-  return out;
+  return parseChecklist(s).map((c) => ({ ...c }));
 }
 
 // src/board.ts
-function readCriteria(rendered) {
+function readCriteria2(rendered) {
   return parseCriteriaString(rendered).map((c) => c.text);
 }
 function readBoard(repoRoot) {
@@ -4453,7 +4529,7 @@ function readBoard(repoRoot) {
           name: task.name,
           mission: mission.id,
           campaign: campaign.id,
-          criteria: readCriteria(task.acceptanceCriteria)
+          criteria: readCriteria2(task.acceptanceCriteria)
         });
         missionOfTask.set(task.id, mission.id);
         missionNameOfTask.set(task.id, mission.title);

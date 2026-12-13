@@ -17,8 +17,8 @@
 // Usage: node .octobots/tokenomics/rollup.mjs [--project-dir DIR] [--no-gh] [--quiet]
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { gitFreeEnv } from "./checkouts.mjs";
+import { basename, join } from "node:path";
+import { gitFreeEnv, mainCheckoutDir } from "./checkouts.mjs";
 import { loadBoard } from "./board.mjs";
 import { makeAttributionContext, resolveSegmentAttribution, loadLedgerWindows, segmentAttribution } from "./attribution.mjs";
 import { execFileSync } from "node:child_process";
@@ -735,10 +735,42 @@ const bySource = codexAll.length ? {
   },
 } : null;
 
+// Who the report is for. The default is the repository: `owner/repo` of `origin`, else the main
+// checkout's folder name (a worktree's folder is named after a branch). The workspace's own
+// `factory.json` overrides either field; the pack never ships or writes that file.
+function factoryIdentity() {
+  const parts = (git("remote", "get-url", "origin") ?? "").replace(/\/+$/, "").replace(/\.git$/i, "").split(/[/:]/).filter(Boolean);
+  const repo = parts.length >= 2 ? parts.slice(-2).join("/") : basename(mainCheckoutDir(PROJECT_DIR));
+  const identity = {
+    factory_id: repo.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "octobots",
+    factory_name: repo || "octobots",
+  };
+  const file = join(TOK_DIR, "factory.json");
+  if (!existsSync(file)) return identity;
+  // Hand-edited, so it can be wrong: name the file and the problem, and keep the default.
+  const ignore = (what, why) => console.error(`tokenomics: WARNING ignoring ${what}: ${why}`);
+  let own;
+  try {
+    own = JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    ignore(file, err.message);
+    return identity;
+  }
+  if (own === null || typeof own !== "object" || Array.isArray(own)) {
+    ignore(file, "expected a JSON object");
+    return identity;
+  }
+  for (const key of Object.keys(identity)) {
+    if (own[key] === undefined) continue;
+    if (typeof own[key] === "string" && own[key].trim()) identity[key] = own[key].trim();
+    else ignore(`${key} in ${file}`, "expected a non-empty string");
+  }
+  return identity;
+}
+
 const submission = {
   schema_version: "1.0",
-  factory_id: "aquanautica-octobots",
-  factory_name: "Aquanautica Octobots Factory",
+  ...factoryIdentity(),
   stop: "implementation",
   owner_group: "dev",
   work_item_level: "story",
