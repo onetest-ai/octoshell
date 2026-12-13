@@ -260,6 +260,7 @@ describe("gate-checks.mjs", () => {
     ["a byte-order mark before the heading", "\uFEFF## Test lanes\n- coverage: false\n", /byte-order mark/],
     ["more words in the heading", "## Test lanes (CI)\n- coverage: false\n", /not a plain/],
     ["a numbered heading", "## 5. Test lanes\n- coverage: false\n", /not a plain/],
+    ["a section number", "## 5.2 Test lanes\n- coverage: false\n", /not a plain/],
     ["a bold heading", "## **Test lanes**\n- coverage: false\n", /not a plain/],
     ["a quoted heading", "> ## Test lanes\n> - coverage: false\n", /not a plain/],
     ["no space after the marks", "##Test lanes\n- coverage: false\n", /not a plain/],
@@ -278,6 +279,15 @@ describe("gate-checks.mjs", () => {
     expect(rec?.lines).toContain("Exit: skipped");
     expect(rec?.lines).toContain("Parked: 0 unsigned");
   });
+
+  it("a heading with a long run of digits does not hang the heading search", () => {
+    const repo = initRepo();
+    writeFileSync(join(repo, "AGENTS.md"), `# ${"1".repeat(5000)} x\n`);
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    const r = spawnSync("node", [join(SCRIPTS, "gate-checks.mjs"), dir], { encoding: "utf8", timeout: 8000 });
+    expect(r.status).toBe(0);
+  }, 10000);
 
   it("keeps the backticks that belong to the command (N5)", () => {
     const { dir } = setup("- coverage: test -n `echo ok`");

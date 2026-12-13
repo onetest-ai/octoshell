@@ -63,7 +63,7 @@ export function parseTestLanes(text) {
 
 // A line meant as the section's heading: any level, indented, quoted, numbered or bold, with odd blanks
 // (`\s` covers a byte-order mark and a non-breaking space). Group 1 is the text after it.
-const HEADING_LIKE = /^[\s>]*#{1,6}[\s*_]*(?:\d+[.)]?)*[\s*_]*Test\s+lanes\b(.*)$/i;
+const HEADING_LIKE = /^[\s>]*#{1,6}[\s*_]*(?:\d+[.)])*\d*[\s*_]*Test\s+lanes\b(.*)$/i;
 const UNDERLINED = /^\s*Test\s+lanes\s*:?\s*$/i;
 
 /** The first line meant as the heading, or null. One with more words counts only beside a coverage declaration. */
