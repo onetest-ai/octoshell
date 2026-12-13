@@ -66,11 +66,11 @@ describe("entity-schema load/dump", () => {
     expect(loadEntity(yaml).tokenomics).toEqual({ effort_days: 3 });
   });
 
-  it("defaults missing keys instead of throwing, and drops malformed criteria/documents", () => {
+  it("defaults missing keys instead of throwing, reads a map criterion as text, and lists no document without a target", () => {
     const f = loadEntity("name: X\nacceptance_criteria:\n  - notext: 1\ndocuments:\n  - label: no-target\n");
     expect(f.name).toBe("X");
     expect(f.description).toBe("");
-    expect(f.acceptanceCriteria).toEqual([]);
+    expect(f.acceptanceCriteria).toEqual([{ text: "notext: 1", done: false }]);
     expect(f.documents).toEqual([]);
     expect(f.tokenomics).toBeUndefined();
   });

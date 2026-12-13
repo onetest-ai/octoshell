@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./checklist": {
+      "types": "./dist/checklist.d.ts",
+      "import": "./dist/checklist.js"
     }
   },
   "scripts": {

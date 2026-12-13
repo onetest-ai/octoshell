@@ -4,7 +4,7 @@
  * folder-derived, so a parent never enumerates them. On-disk keys are snake_case; this module maps
  * them to the camelCase `EntityFields` the rest of the board uses, and back.
  */
-import { load as yamlLoad, dump as yamlDump } from "js-yaml";
+import { load as yamlLoad, dump as yamlDump, FAILSAFE_SCHEMA } from "js-yaml";
 
 export type EntityKind = "campaign" | "mission" | "task" | "bug";
 
@@ -118,36 +118,103 @@ function carryForward(raw: Record<string, unknown>): Record<string, unknown> {
   }
   return out;
 }
-function parseCriteria(v: unknown): AcceptanceCriterion[] {
-  if (!Array.isArray(v)) return [];
-  const out: AcceptanceCriterion[] = [];
-  for (const item of v) {
-    if (item && typeof item === "object" && "text" in item) {
-      out.push({
-        text: asString((item as { text: unknown }).text),
-        done: Boolean((item as { done?: unknown }).done),
-        ...restOf(item, ["text", "done"]),
-      });
+/** A plain YAML map, as opposed to a list, a date or a scalar. */
+function isMap(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
+}
+/** A value as one line of readable text: `key: value` pairs for a map, so nothing in it is lost. */
+function describeValue(v: unknown): string {
+  if (v === null || typeof v !== "object" || v instanceof Date) return asString(v);
+  if (Array.isArray(v)) return JSON.stringify(v);
+  return Object.entries(v)
+    .map(([k, x]) => `${k}: ${x !== null && typeof x === "object" ? JSON.stringify(x) : asString(x)}`.trim())
+    .join("; ");
+}
+
+/**
+ * One criterion from whatever was written, or null when there is nothing in it. The shape is
+ * `{ text, done }`, but people and agents also write a plain string (`- [x] done` ticks included) or an
+ * unquoted `Given a: b`, which YAML reads as a map. Dropping those deleted them at the next write.
+ * `src` is the same item with its scalars as typed (`1.10`, `null`), for turning into text.
+ */
+function parseCriterion(item: unknown, src: unknown = item): AcceptanceCriterion | null {
+  if (isMap(item)) {
+    const from = isMap(src) ? src : item;
+    const done = Boolean(item.done);
+    if ("text" in item) {
+      return { text: item.text == null ? "" : describeValue(from.text), done, ...restOf(item, ["text", "done"]) };
     }
+    const keys = Object.keys(item);
+    const values = Object.values(item);
+    // A string an older dump spread into { 0: "a", 1: "b", ... }.
+    if (keys.length && keys.every((k, i) => k === String(i)) && values.every((v) => typeof v === "string" && v.length === 1)) {
+      return parseCriterion(values.join(""));
+    }
+    // `AC1: { text, done }`: a criterion under its own label.
+    const [label = ""] = keys;
+    const inner = item[label];
+    if (keys.length === 1 && isMap(inner) && "text" in inner) {
+      const c = parseCriterion(inner, from[label])!;
+      return { ...c, text: `${label}: ${c.text}` };
+    }
+    const text = describeValue(restOf(from, ["done"]));
+    return text ? { text, done } : null;
+  }
+  const s = describeValue(src).trim();
+  const box = /^(?:[-*]\s+)?\[([ xX])\]\s*([\s\S]*)$/.exec(s);
+  const text = box ? (box[2] ?? "") : s;
+  return text ? { text, done: box ? box[1] !== " " : false } : null;
+}
+
+/** A text block as items: each bullet or checkbox line starts one, and any other line continues the one above. */
+function blockItems(s: string): string[] {
+  const out: string[] = [];
+  for (const line of s.split(/\r?\n/)) {
+    if (!out.length || /^\s*(?:[-*]\s+|\[[ xX]\])/.test(line)) out.push(line.replace(/^\s*[-*]\s+/, ""));
+    else out[out.length - 1] += `\n${line.trimEnd()}`;
   }
   return out;
 }
-function parseDocuments(v: unknown): DocumentLink[] {
-  if (!Array.isArray(v)) return [];
-  const out: DocumentLink[] = [];
-  for (const item of v) {
-    if (item && typeof item === "object" && "target" in item) {
-      const target = asString((item as { target: unknown }).target);
-      if (target) {
-        out.push({
-          label: asString((item as { label?: unknown }).label) || target,
-          target,
-          ...restOf(item, ["label", "target"]),
-        });
-      }
-    }
+
+/** The `acceptance_criteria` value as criteria: a list, or a text block, one scalar or a map in its place. */
+function parseCriteria(v: unknown, src: unknown = v): AcceptanceCriterion[] {
+  let pairs: Array<[unknown, unknown]> = [];
+  if (Array.isArray(v)) pairs = v.map((item, i) => [item, Array.isArray(src) ? src[i] : item]);
+  else if (typeof v === "string") pairs = blockItems(v).map((item) => [item, item]);
+  else if (isMap(v) && !("text" in v)) {
+    pairs = Object.entries(v).map(([k, x]) => [{ [k]: x }, { [k]: isMap(src) ? src[k] : x }]);
+  } else if (v != null) pairs = [[v, src]];
+  return pairs.map(([item, from]) => parseCriterion(item, from)).filter((c): c is AcceptanceCriterion => c !== null);
+}
+
+/** `parseCriteria` for a file, reading it a second time for the typed text only when an item is not `{ text: string }`. */
+function readCriteria(v: unknown, yaml: string): AcceptanceCriterion[] {
+  if (v == null || (Array.isArray(v) && v.every((item) => isMap(item) && typeof item.text === "string"))) return parseCriteria(v);
+  let src: unknown = v;
+  try {
+    src = (yamlLoad(yaml, { schema: FAILSAFE_SCHEMA }) as { acceptance_criteria?: unknown }).acceptance_criteria;
+  } catch {
+    // A tag that schema does not know: the typed values are the best text there is.
   }
-  return out;
+  return parseCriteria(v, src);
+}
+/** A `documents` item the board can read: a map with a target, or the target alone as a plain string. */
+function parseDocument(item: unknown): DocumentLink | null {
+  if (typeof item === "string" && item.trim()) return { label: item.trim(), target: item.trim() };
+  if (!item || typeof item !== "object" || !("target" in item)) return null;
+  // A target or label that is itself a map or list has no text form; left unread, it is written back as it was.
+  if ([item.target, (item as { label?: unknown }).label].some((x) => x !== null && typeof x === "object")) return null;
+  const target = asString(item.target);
+  if (!target) return null;
+  return { label: asString((item as { label?: unknown }).label) || target, target, ...restOf(item, ["label", "target"]) };
+}
+function parseDocuments(v: unknown): DocumentLink[] {
+  return Array.isArray(v) ? v.map(parseDocument).filter((d): d is DocumentLink => d !== null) : [];
+}
+/** What `parseDocuments` could not read, so `dumpEntity` can write it back instead of deleting it. */
+function unreadDocuments(v: unknown): unknown[] {
+  if (Array.isArray(v)) return v.filter((item) => !isEmptyish(item) && !parseDocument(item));
+  return isEmptyish(v) ? [] : [v];
 }
 function parseTokenomics(v: unknown): Tokenomics | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
@@ -163,7 +230,7 @@ export function loadEntity(text: string): EntityFields {
   return {
     name: asString(raw.name),
     description: asString(raw.description),
-    acceptanceCriteria: parseCriteria(raw.acceptance_criteria),
+    acceptanceCriteria: readCriteria(raw.acceptance_criteria, text),
     documents: parseDocuments(raw.documents),
     status: optString(raw.status),
     role: optString(raw.role),
@@ -197,15 +264,19 @@ export function dumpEntity(kind: EntityKind, f: EntityFields): string {
     o.environment = f.environment ?? "";
   } else {
     // Spread the item's other keys back out — an agent may annotate a criterion (evidence, who
-    // verified it) and a rewrite must not strip that.
-    o.acceptance_criteria = f.acceptanceCriteria.map((c) => ({
+    // verified it) and a rewrite must not strip that. `parseCriteria` again, because a caller may have
+    // pushed a bare string: spreading one wrote it out letter by letter.
+    o.acceptance_criteria = parseCriteria(f.acceptanceCriteria).map((c) => ({
       text: c.text,
       done: c.done,
       ...restOf(c, ["text", "done"]),
     }));
   }
   if (kind === "campaign" || kind === "mission") {
-    o.documents = f.documents.map((d) => ({ label: d.label, target: d.target, ...restOf(d, ["label", "target"]) }));
+    o.documents = [
+      ...f.documents.map((d) => ({ label: d.label, target: d.target, ...restOf(d, ["label", "target"]) })),
+      ...unreadDocuments(f.extra?.documents),
+    ];
   }
   if ((kind === "campaign" || kind === "mission" || kind === "task") && f.tokenomics && Object.keys(f.tokenomics).length) {
     o.tokenomics = f.tokenomics;

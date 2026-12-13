@@ -1,30 +1,24 @@
 import { useEffect, useRef, useState } from "react";
+import { parseChecklist, renderChecklist } from "@octoshell/board/checklist";
 
 interface Item {
   checked: boolean;
   text: string;
 }
 
-// Each non-empty line is one criterion. `- [x] …` (or `[x] …`) starts checked; bullets/numbering are
-// stripped. This maps directly to the `- [ ]` lines the planner writes into mission/task briefs.
+// Each unindented line is one criterion; `- [x] …` (or `[x] …`) starts checked, and bullets/numbering are
+// stripped. An indented line belongs to the criterion above it, as @octoshell/board renders it.
 function parse(value: string): Item[] {
-  return value
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0)
-    .map((line) => {
-      const cb = line.match(/^[-*]?\s*\[([ xX])\]\s*(.*)$/);
-      if (cb) return { checked: (cb[1] ?? " ").toLowerCase() === "x", text: (cb[2] ?? "").trim() };
-      const text = line.replace(/^[-*]\s+/, "").replace(/^\d+[.)]\s+/, "").trim();
-      return { checked: false, text };
-    });
+  return parseChecklist(value, (raw) => {
+    const line = raw.trim();
+    const cb = line.match(/^[-*]?\s*\[([ xX])\]\s*([\s\S]*)$/);
+    if (cb) return { done: (cb[1] ?? " ").toLowerCase() === "x", text: (cb[2] ?? "").trim() };
+    return { done: false, text: line.replace(/^[-*]\s+/, "").replace(/^\d+[.)]\s+/, "").trim() };
+  }).map((i) => ({ checked: i.done, text: i.text }));
 }
 
 function serialize(items: Item[]): string {
-  return items
-    .filter((i) => i.text.trim().length > 0)
-    .map((i) => `- [${i.checked ? "x" : " "}] ${i.text.trim()}`)
-    .join("\n");
+  return renderChecklist(items.filter((i) => i.text.trim().length > 0).map((i) => ({ text: i.text, done: i.checked })));
 }
 
 /** A textarea that grows to fit its content so long criteria are fully readable (no horizontal clip). */
