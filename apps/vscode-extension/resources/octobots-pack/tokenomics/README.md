@@ -330,6 +330,22 @@ If a future comparison diverges on *cache* or *total* tokens, suspect our
 collector (a missed transcript location) before suspecting ccusage — that is
 exactly how the `workflows/` gap above was found.
 
+## Factory name: `factory.json`
+
+The report and `runs.json` name the factory they describe (`factory_id`, `factory_name`). By default
+that is the repository: `owner/repo` from the `origin` remote, or the main checkout's folder name when
+there is no `origin`. To choose your own, create **`.octobots/tokenomics/factory.json`**:
+
+```json
+{ "factory_id": "acme-web", "factory_name": "Acme Web Factory" }
+```
+
+- Either field may be left out; it then keeps its default.
+- A malformed file or value is ignored with a warning that names it.
+- The pack does not ship this file, and re-installing the pack never changes yours. Commit it.
+- Up to pack v64 every report carried one fixed factory ID. If something downstream groups reports by
+  the old ID, set it here before the next run.
+
 ## Submitting
 
 `runs.json` is the machine-readable submission and `report.html` the analytics
