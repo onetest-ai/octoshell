@@ -158,6 +158,17 @@ describe("gate-record.mjs", () => {
     expect(notesOf(dir)).not.toContain("Completion gate");
   });
 
+  it("refuses green for a criterion with no text (N6)", () => {
+    const repo = initRepo();
+    const dir = makeMission(repo, 1);
+    writeFileSync(join(dir, "mission.yaml"), 'name: M1 - Guard\nstatus: executing\nacceptance_criteria:\n  - text: "  "\n    done: true\n');
+    commitAll(repo);
+    const r = run("gate-record.mjs", [dir, "--verdict", "green", "--qa", "1/1", "--still-open", "0"]);
+    expect(r.code).toBe(3);
+    expect(r.err).toMatch(/1 acceptance criterion\(s\) with no text/);
+    expect(notesOf(dir)).toBe("");
+  });
+
   it("an unreadable mission exits 2 in one line (M2)", () => {
     const repo = initRepo();
     const dir = makeMission(repo, 1);
@@ -219,11 +230,11 @@ describe("gate-checks.mjs", () => {
     expect(rec?.lines).toContain("Exit: 4");
   });
 
-  it.each([
-    ["no coverage line", ""],
-    ["a placeholder command", "- coverage: `pnpm --filter <pkg> coverage`"],
-  ])("warns and skips the lane with %s", (_n, lane) => {
-    const { dir } = setup(lane);
+  it("warns and skips the lane when AGENTS.md declares no lanes", () => {
+    const repo = initRepo();
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n\nRun the tests. The test lanes are fine; coverage: 80%.\n");
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
     const r = run("gate-checks.mjs", [dir]);
     expect(r.code).toBe(0);
     expect(r.err).toContain("warning");
@@ -231,6 +242,38 @@ describe("gate-checks.mjs", () => {
     expect(rec?.fields.verdict).toBe("green");
     expect(rec?.lines).toContain("Lane: none, no coverage lane in AGENTS.md § Test lanes");
     expect(rec?.lines).toContain("Exit: skipped");
+  });
+
+  const T = "## Test lanes\n- fast: true\n- coverage: ";
+  it.each([
+    ["no coverage line", "## Test lanes\n- fast: true\n", /no `coverage: <command>` line/],
+    ["an empty coverage command", `${T}\`\`\n`, /no `coverage: <command>` line/],
+    ["a <placeholder>", `${T}\`pnpm --filter <pkg> coverage\`\n`, /holds the placeholder <pkg>/],
+    ["redirections that read as a placeholder (N3)", `${T}false <in>out\n`, /holds the placeholder <in>/],
+    ["a fenced example first (N4d)", "## Test lanes\n\n```\ncoverage: <cmd>\n```\n\n- fast: true\n- coverage: false\n", /holds the placeholder <cmd>/],
+    ["a fence above that never closes (N4b)", `1. Run:\n   \`\`\`sh\n   npm ci\n    \`\`\`\n\n${T}false\n`, /inside a code block/],
+    ["~~~note~~~ above (N4c)", `~~~note~~~\n\n${T}false\n`, /inside a code block/],
+    ["an h3 heading", `#${T}false\n`, /not a `## Test lanes` heading/],
+    ["a heading with a colon", "## Test lanes:\n- coverage: false\n", /not a `## Test lanes` heading/],
+  ])("is red when the lane is declared but cannot run: %s", (_n, agents, why) => {
+    const repo = initRepo();
+    writeFileSync(join(repo, "AGENTS.md"), `# Agents\n\n${agents}`);
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    const r = run("gate-checks.mjs", [dir]);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(why);
+    const rec = record(dir);
+    expect(rec?.fields.verdict).toBe("red");
+    expect(rec?.fields.lane).toMatch(/^declared, not runnable: /);
+    expect(rec?.lines).toContain("Exit: skipped");
+    expect(rec?.lines).toContain("Parked: 0 unsigned");
+  });
+
+  it("keeps the backticks that belong to the command (N5)", () => {
+    const { dir } = setup("- coverage: test -n `echo ok`");
+    expect(run("gate-checks.mjs", [dir]).code).toBe(0);
+    expect(record(dir)?.lines).toContain("Exit: 0");
   });
 
   it("skips the lane when AGENTS.md is missing", () => {
@@ -314,12 +357,6 @@ describe("gate-checks.mjs", () => {
     const r = run("gate-checks.mjs", [dir]);
     expect(r.code).toBe(1);
     expect(notesOf(dir)).toMatch(/Verdict: red\nCommit: [0-9a-f]{40}\nLane: coverage `false < \/dev\/null 2>&1`\nExit: 1/);
-  });
-
-  it("an identifier placeholder still skips the lane", () => {
-    const { dir } = setup("- coverage: `pnpm --filter <pkg> test`");
-    expect(run("gate-checks.mjs", [dir]).code).toBe(0);
-    expect(notesOf(dir)).toMatch(/Lane: none[^\n]*\nExit: skipped/);
   });
 
   it("an input redirection with no closing > runs (C3)", () => {

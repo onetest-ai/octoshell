@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dumpEntity, readEntity, resolveEntityFile } from "./entity-io.mjs";
 import { appendRecord, headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
-import { parseTestLanes } from "./lanes.mjs";
+import { coverageLane } from "./lanes.mjs";
 import { readRegularFile } from "./pending-io.mjs";
 
 // Run the mechanical part of the mission completion gate (the coverage lane from AGENTS.md
@@ -64,12 +64,13 @@ try {
   refuse(`git failed: ${String(e.message).split("\n")[0]}`);
 }
 
-// The lane: the `coverage` command, unless it is missing or still holds a <placeholder>.
+// The lane: the `coverage` command. AGENTS.md that declares no lanes skips it with a warning; lanes that
+// are declared but cannot run (a <placeholder>, no coverage line, a hidden heading) make the record red.
 let command = null;
+let problem = null;
 let warned = false;
 try {
-  const lanes = parseTestLanes(readRegularFile(join(repoRoot, "AGENTS.md"), { max: 1024 * 1024 }));
-  if (lanes.coverage && !/<[A-Za-z][\w-]*>/.test(lanes.coverage)) command = lanes.coverage;
+  ({ command, problem } = coverageLane(readRegularFile(join(repoRoot, "AGENTS.md"), { max: 1024 * 1024 })));
 } catch (e) {
   if (e?.code !== "ENOENT") {
     console.error("gate-checks: warning: AGENTS.md is not a readable regular file of at most 1 MiB, so its § Test lanes could not be read; running the parked-test scan only");
@@ -78,7 +79,8 @@ try {
 }
 let exit = "skipped";
 if (command === null) {
-  if (!warned) console.error("gate-checks: warning: no usable coverage lane in AGENTS.md § Test lanes; running the parked-test scan only");
+  if (problem) console.error(`gate-checks: red: AGENTS.md § Test lanes is declared, but its coverage lane cannot run: ${problem}`);
+  else if (!warned) console.error("gate-checks: warning: no coverage lane in AGENTS.md § Test lanes; running the parked-test scan only");
 } else {
   const lane = spawnSync("sh", ["-c", command], { cwd: repoRoot, stdio: "inherit" });
   exit = String(lane.status ?? (lane.signal ? `signal ${lane.signal}` : "error"));
@@ -105,7 +107,7 @@ if (parked === "error") {
   console.error(`gate-checks: scan-parked: ${parkedNote}`);
 }
 
-let green = (command === null || exit === "0") && parked === "0 unsigned";
+let green = problem === null && (command === null || exit === "0") && parked === "0 unsigned";
 let moved = false;
 try {
   moved = headCommit(repoRoot) !== commit || trackedChanges(repoRoot, missionDir).length > 0;
@@ -119,7 +121,7 @@ const record = [
   `## ${HEADINGS.gate} (${at})`,
   `Verdict: ${green ? "green" : "red"}`,
   `Commit: ${commit}`,
-  command === null ? "Lane: none, no coverage lane in AGENTS.md § Test lanes" : `Lane: coverage \`${command}\``,
+  problem ? `Lane: declared, not runnable: ${problem}` : command === null ? "Lane: none, no coverage lane in AGENTS.md § Test lanes" : `Lane: coverage \`${command}\``,
   `Exit: ${exit}`,
   `Parked: ${parked}`,
   ...(parkedNote ? [`Note: scan-parked: ${parkedNote}`] : []),

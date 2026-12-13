@@ -19,8 +19,8 @@
 //   - Inside the section a declaration is a line `fast: <command>` or `coverage: <command>`: key in
 //     any case, optional list marker (`-`, `*`, `+`) and leading blanks, optional bold around the
 //     key (`**fast:**`, `**fast**:`), blanks allowed before the colon. A `<command>` is the rest of
-//     the line with surrounding blanks and backticks removed, and must not be empty. A declaration
-//     inside a fenced block in the section counts. The first non-empty one per key wins.
+//     the line, unwrapped when all of it is one code span (`commandOf`), and must not be empty. A
+//     declaration inside a fenced block in the section counts. The first non-empty one per key wins.
 //   - The lanes are declared when the section holds both.
 
 import { scanFences } from "./fences.mjs";
@@ -28,6 +28,19 @@ import { scanFences } from "./fences.mjs";
 const HEADING = /^##[ \t]+Test lanes[ \t]*$/i;
 const LEVEL_1_2 = /^#{1,2}[ \t]/;
 const DECLARATION = /^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(fast|coverage)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(.*)$/i;
+
+/**
+ * The command of a declaration's value: the inside of a code span that covers the whole value, else the
+ * value. An odd number of backticks is a typo, so stray ones at the ends go; an even number belongs to
+ * the command (`test -n \`cmd\``). Empty when only blanks and backticks are left.
+ */
+function commandOf(value) {
+  const v = value.trim();
+  if (/^[\s`]*$/.test(v)) return "";
+  const span = /^(`+)([^`].*?)\1$/.exec(v);
+  if (span && !(span[2].match(/`+/g) ?? []).includes(span[1])) return span[2].trim();
+  return (v.match(/`/g) ?? []).length % 2 ? v.replace(/^[\s`]+|[\s`]+$/g, "") : v;
+}
 
 /** `{section, fast, coverage}`: whether the section exists, and each lane's command or null. */
 export function parseTestLanes(text) {
@@ -41,9 +54,38 @@ export function parseTestLanes(text) {
     if (!inSection || where === "fence") continue;
     const m = DECLARATION.exec(line);
     if (!m) continue;
-    const command = m[2].replace(/^[\s`]+|[\s`]+$/g, "");
+    const command = commandOf(m[2]);
     const key = m[1].toLowerCase();
     if (command !== "" && result[key] === null) result[key] = command;
   }
   return result;
+}
+
+// A line meant as the section's heading: any level, indented, or with a colon after it.
+const HEADING_LIKE = /^[ \t]*#{1,6}[ \t]+Test lanes[ \t]*:?[ \t#]*$/i;
+const PLACEHOLDER = /<[A-Za-z][\w-]*>/;
+
+/**
+ * The coverage command the mission gate runs: `{ command, problem }`. `command` is null when there is
+ * none to run; `problem` then says why although AGENTS.md declares the lanes, and is null when it
+ * declares none. The raw lines are searched for a heading too: one the parser does not see (inside a
+ * code block that never closed, or at another level) is still a declaration, and skipping it quietly
+ * would pass a mission whose coverage lane fails.
+ */
+export function coverageLane(text) {
+  const lanes = parseTestLanes(text);
+  const placeholder = PLACEHOLDER.exec(lanes.coverage ?? "")?.[0];
+  if (placeholder) {
+    return { command: null, problem: `the coverage command holds the placeholder ${placeholder}; write the real command (for a shell redirection, put a space after "<")` };
+  }
+  if (lanes.coverage !== null) return { command: lanes.coverage, problem: null };
+  if (lanes.section) return { command: null, problem: "the section has no `coverage: <command>` line" };
+  const heads = String(text ?? "").split(/\r?\n/).filter((l) => HEADING_LIKE.test(l));
+  if (!heads.length) return { command: null, problem: null };
+  return {
+    command: null,
+    problem: heads.some((l) => HEADING.test(l))
+      ? "its heading is inside a code block; check that every code block above it is closed"
+      : `"${heads[0].trim()}" is not a \`## Test lanes\` heading; write it at level 2, not indented, with no colon`,
+  };
 }
