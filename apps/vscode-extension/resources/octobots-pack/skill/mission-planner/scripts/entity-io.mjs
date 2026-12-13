@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, basename, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { load as yamlLoad, dump as yamlDump } from "./vendor/js-yaml.mjs";
+import { load as yamlLoad, dump as yamlDump, FAILSAFE_SCHEMA } from "./vendor/js-yaml.mjs";
 
 /** The four YAML entity kinds (workflow is a `.js` script, not an entity file). */
 export const ENTITY_KINDS = ["campaign", "mission", "task", "bug"];
@@ -103,6 +103,10 @@ function carryForward(raw) {
   }
   return out;
 }
+/** A plain YAML map, as opposed to a list, a date or a scalar. */
+function isMap(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
+}
 /** A value as one line of readable text: `key: value` pairs for a map, so nothing in it is lost. */
 function describeValue(v) {
   if (v === null || typeof v !== "object" || v instanceof Date) return asString(v);
@@ -116,11 +120,14 @@ function describeValue(v) {
  * One criterion from whatever was written, or null when there is nothing in it. The shape is
  * `{ text, done }`, but people and agents also write a plain string (`- [x] done` ticks included) or an
  * unquoted `Given a: b`, which YAML reads as a map. Dropping those deleted them at the next write.
+ * `src` is the same item with its scalars as typed (`1.10`, `null`), for turning into text.
  */
-function parseCriterion(item) {
-  if (item && typeof item === "object" && !Array.isArray(item) && !(item instanceof Date)) {
+function parseCriterion(item, src = item) {
+  if (isMap(item)) {
+    const from = isMap(src) ? src : item;
+    const done = Boolean(item.done);
     if ("text" in item) {
-      return { text: describeValue(item.text), done: Boolean(item.done), ...restOf(item, ["text", "done"]) };
+      return { text: item.text == null ? "" : describeValue(from.text), done, ...restOf(item, ["text", "done"]) };
     }
     const keys = Object.keys(item);
     const values = Object.values(item);
@@ -128,31 +135,60 @@ function parseCriterion(item) {
     if (keys.length && keys.every((k, i) => k === String(i)) && values.every((v) => typeof v === "string" && v.length === 1)) {
       return parseCriterion(values.join(""));
     }
-    const text = describeValue(restOf(item, ["done"]));
-    return text ? { text, done: Boolean(item.done) } : null;
+    // `AC1: { text, done }`: a criterion under its own label.
+    const [label = ""] = keys;
+    const inner = item[label];
+    if (keys.length === 1 && isMap(inner) && "text" in inner) {
+      const c = parseCriterion(inner, from[label]);
+      return { ...c, text: `${label}: ${c.text}` };
+    }
+    const text = describeValue(restOf(from, ["done"]));
+    return text ? { text, done } : null;
   }
-  const s = describeValue(item).trim();
+  const s = describeValue(src).trim();
   const box = /^(?:[-*]\s+)?\[([ xX])\]\s*([\s\S]*)$/.exec(s);
   const text = box ? box[2] : s;
   return text ? { text, done: box ? box[1] !== " " : false } : null;
 }
 
-/** The `acceptance_criteria` value as criteria: a list, or a block of bullets, one text or a map in its place. */
-function parseCriteria(v) {
-  let items = [];
-  if (Array.isArray(v)) items = v;
-  else if (typeof v === "string") {
-    const lines = v.split(/\r?\n/).filter((l) => l.trim());
-    items = lines.every((l) => /^\s*[-*]\s+/.test(l)) ? lines.map((l) => l.replace(/^\s*[-*]\s+/, "")) : [v];
-  } else if (v && typeof v === "object") {
-    items = "text" in v ? [v] : Object.entries(v).map(([k, x]) => ({ [k]: x }));
+/** A text block as items: each bullet or checkbox line starts one, and any other line continues the one above. */
+function blockItems(s) {
+  const out = [];
+  for (const line of s.split(/\r?\n/)) {
+    if (!out.length || /^\s*(?:[-*]\s+|\[[ xX]\])/.test(line)) out.push(line.replace(/^\s*[-*]\s+/, ""));
+    else out[out.length - 1] += `\n${line.trimEnd()}`;
   }
-  return items.map(parseCriterion).filter((c) => c !== null);
+  return out;
+}
+
+/** The `acceptance_criteria` value as criteria: a list, or a text block, one scalar or a map in its place. */
+function parseCriteria(v, src = v) {
+  let pairs = [];
+  if (Array.isArray(v)) pairs = v.map((item, i) => [item, Array.isArray(src) ? src[i] : item]);
+  else if (typeof v === "string") pairs = blockItems(v).map((item) => [item, item]);
+  else if (isMap(v) && !("text" in v)) {
+    pairs = Object.entries(v).map(([k, x]) => [{ [k]: x }, { [k]: isMap(src) ? src[k] : x }]);
+  } else if (v != null) pairs = [[v, src]];
+  return pairs.map(([item, from]) => parseCriterion(item, from)).filter((c) => c !== null);
+}
+
+/** `parseCriteria` for a file, reading it a second time for the typed text only when an item is not `{ text: string }`. */
+function readCriteria(v, yaml) {
+  if (v == null || (Array.isArray(v) && v.every((item) => isMap(item) && typeof item.text === "string"))) return parseCriteria(v);
+  let src = v;
+  try {
+    src = yamlLoad(yaml, { schema: FAILSAFE_SCHEMA }).acceptance_criteria;
+  } catch {
+    // A tag that schema does not know: the typed values are the best text there is.
+  }
+  return parseCriteria(v, src);
 }
 /** A `documents` item the board can read: a map with a target, or the target alone as a plain string. */
 function parseDocument(item) {
   if (typeof item === "string" && item.trim()) return { label: item.trim(), target: item.trim() };
   if (!item || typeof item !== "object" || !("target" in item)) return null;
+  // A target or label that is itself a map or list has no text form; left unread, it is written back as it was.
+  if ([item.target, item.label].some((x) => x !== null && typeof x === "object")) return null;
   const target = asString(item.target);
   if (!target) return null;
   return { label: asString(item.label) || target, target, ...restOf(item, ["label", "target"]) };
@@ -179,7 +215,7 @@ export function loadEntity(text) {
   return {
     name: asString(raw.name),
     description: asString(raw.description),
-    acceptanceCriteria: parseCriteria(raw.acceptance_criteria),
+    acceptanceCriteria: readCriteria(raw.acceptance_criteria, text),
     documents: parseDocuments(raw.documents),
     status: optString(raw.status),
     role: optString(raw.role),
@@ -265,7 +301,7 @@ export function parseChecklist(s) {
       blanks++;
       continue;
     }
-    const m = /^\s*-\s*\[([ xX])\]\s*(.*)$/.exec(line);
+    const m = /^\s*-\s*\[([ xX])\]\s*([\s\S]*)$/.exec(line);
     if (cur && !m && /^(?: {2}|\t)/.test(line)) {
       cur.text += "\n".repeat(blanks + 1) + line.replace(/^(?: {2}|\t)/, "").replace(/^(\s*)\\(\\*-\s*\[[ xX]\])/, "$1$2").trimEnd();
     } else {

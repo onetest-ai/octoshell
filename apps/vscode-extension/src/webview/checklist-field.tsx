@@ -11,7 +11,7 @@ interface Item {
 function parse(value: string): Item[] {
   return parseChecklist(value, (raw) => {
     const line = raw.trim();
-    const cb = line.match(/^[-*]?\s*\[([ xX])\]\s*(.*)$/);
+    const cb = line.match(/^[-*]?\s*\[([ xX])\]\s*([\s\S]*)$/);
     if (cb) return { done: (cb[1] ?? " ").toLowerCase() === "x", text: (cb[2] ?? "").trim() };
     return { done: false, text: line.replace(/^[-*]\s+/, "").replace(/^\d+[.)]\s+/, "").trim() };
   }).map((i) => ({ checked: i.done, text: i.text }));

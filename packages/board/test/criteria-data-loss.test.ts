@@ -41,6 +41,11 @@ const SHAPES: Array<[string, string, Array<Record<string, unknown>>]> = [
   ["one text instead of a list", " just this", [{ text: "just this", done: false }]],
   ["a block of bullets", " |\n  - [x] one\n  - two", [{ text: "one", done: true }, { text: "two", done: false }]],
   ["a map instead of a list", "\n  first: one\n  second: two", [{ text: "first: one", done: false }, { text: "second: two", done: false }]],
+  ["checkboxes with a wrapped line", " |\n  - [x] one\n    detail\n  - [ ] two", [{ text: "one\n  detail", done: true }, { text: "two", done: false }]],
+  ["checkboxes without dashes", " |\n  [x] one\n  [ ] two", [{ text: "one", done: true }, { text: "two", done: false }]],
+  ["values YAML would change", "\n  - The body is: null\n  - Node version: 20.10\n  - 1.10\n  - text: 0123", ["The body is: null", "Node version: 20.10", "1.10", "0123"].map((text) => ({ text, done: false }))],
+  ["a criterion under its own label", "\n  - AC1: { text: one, done: true, evidence: run 42 }", [{ text: "AC1: one", done: true, evidence: "run 42" }]],
+  ["one number instead of a list", " 42", [{ text: "42", done: false }]],
   ["nothing at all", "\n  -\n  - ''", []],
 ];
 
@@ -52,9 +57,10 @@ describe.each(IMPLS)("%s keeps every criterion", (_name, roundTrip) => {
   });
 
   it("writes back a document it cannot read, and reads a plain string as a link", () => {
-    const once = roundTrip("mission", "name: M1 - X\ndocuments:\n  - docs/a.md\n  - label: no target\n  - target: docs/b.md\n");
+    const once = roundTrip("mission", "name: M1 - X\ndocuments:\n  - docs/a.md\n  - label: no target\n  - target: docs/b.md\n  - target: { path: docs/c.md }\n");
     expect(loadEntity(once).documents.map((d) => d.target)).toEqual(["docs/a.md", "docs/b.md"]);
     expect(once).toContain("label: no target");
+    expect(once).toContain("path: docs/c.md");
     expect(roundTrip("mission", once)).toBe(once);
   });
 });
@@ -76,7 +82,7 @@ describe("the two implementations agree", () => {
 });
 
 describe("the checklist string", () => {
-  it.each(["one\ntwo", "one\n\ntwo", "one\n  indented\n- bullet", "one\n- [ ] box\n\\- [x] escaped", "one\n1. two"])(
+  it.each(["one\ntwo", "one\n\ntwo", "one\n  indented\n- bullet", "one\n- [ ] box\n\\- [x] escaped", "one\n1. two", "a\u2028b", "a\rb"])(
     "carries %j unchanged",
     (text) => {
       const items = [{ text, done: true }, { text: "next", done: false }];
@@ -125,6 +131,20 @@ describe("edits on disk", () => {
   it("ticking or rewording one keeps its annotations", () => {
     save(sent().replace("- [ ] other", "- [x] reworded"));
     expect(criteria()).toEqual([FIRST, { text: "reworded", done: true, waiver: "agreed" }]);
+  });
+
+  it("rewording one to match another leaves both annotations in place", () => {
+    const [a, b] = [{ text: "a", done: false, evidence: "A" }, { text: "b", done: false, evidence: "B" }];
+    writeFileSync(file, `name: M1 - X\nacceptance_criteria: ${JSON.stringify([a, b])}\n`);
+    save("- [ ] b\n- [ ] b");
+    expect(criteria()).toEqual([{ ...a, text: "b" }, b]);
+  });
+
+  it("an unusual line break in one criterion does not shift the others", () => {
+    const list = [{ text: "a\u2028a", done: true, evidence: "A" }, { text: "b", done: false }, { text: "c", done: false }];
+    writeFileSync(file, `name: M1 - X\nacceptance_criteria: ${JSON.stringify(list)}\n`);
+    save(sent());
+    expect(criteria()).toEqual(list);
   });
 
   it("removing or reordering never moves an annotation to another criterion", () => {

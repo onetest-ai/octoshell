@@ -3712,6 +3712,9 @@ function carryForward(raw) {
   }
   return out;
 }
+function isMap(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
+}
 function describeValue(v) {
   if (v === null || typeof v !== "object" || v instanceof Date)
     return asString(v);
@@ -3719,40 +3722,71 @@ function describeValue(v) {
     return JSON.stringify(v);
   return Object.entries(v).map(([k, x]) => `${k}: ${x !== null && typeof x === "object" ? JSON.stringify(x) : asString(x)}`.trim()).join("; ");
 }
-function parseCriterion(item) {
-  if (item && typeof item === "object" && !Array.isArray(item) && !(item instanceof Date)) {
+function parseCriterion(item, src = item) {
+  if (isMap(item)) {
+    const from = isMap(src) ? src : item;
+    const done = Boolean(item.done);
     if ("text" in item) {
-      return { text: describeValue(item.text), done: Boolean(item.done), ...restOf(item, ["text", "done"]) };
+      return { text: item.text == null ? "" : describeValue(from.text), done, ...restOf(item, ["text", "done"]) };
     }
     const keys = Object.keys(item);
     const values = Object.values(item);
     if (keys.length && keys.every((k, i) => k === String(i)) && values.every((v) => typeof v === "string" && v.length === 1)) {
       return parseCriterion(values.join(""));
     }
-    const text2 = describeValue(restOf(item, ["done"]));
-    return text2 ? { text: text2, done: Boolean(item.done) } : null;
+    const [label = ""] = keys;
+    const inner = item[label];
+    if (keys.length === 1 && isMap(inner) && "text" in inner) {
+      const c = parseCriterion(inner, from[label]);
+      return { ...c, text: `${label}: ${c.text}` };
+    }
+    const text2 = describeValue(restOf(from, ["done"]));
+    return text2 ? { text: text2, done } : null;
   }
-  const s = describeValue(item).trim();
+  const s = describeValue(src).trim();
   const box = /^(?:[-*]\s+)?\[([ xX])\]\s*([\s\S]*)$/.exec(s);
   const text = box ? box[2] ?? "" : s;
   return text ? { text, done: box ? box[1] !== " " : false } : null;
 }
-function parseCriteria(v) {
-  let items = [];
-  if (Array.isArray(v))
-    items = v;
-  else if (typeof v === "string") {
-    const lines = v.split(/\r?\n/).filter((l) => l.trim());
-    items = lines.every((l) => /^\s*[-*]\s+/.test(l)) ? lines.map((l) => l.replace(/^\s*[-*]\s+/, "")) : [v];
-  } else if (v && typeof v === "object") {
-    items = "text" in v ? [v] : Object.entries(v).map(([k, x]) => ({ [k]: x }));
+function blockItems(s) {
+  const out = [];
+  for (const line of s.split(/\r?\n/)) {
+    if (!out.length || /^\s*(?:[-*]\s+|\[[ xX]\])/.test(line))
+      out.push(line.replace(/^\s*[-*]\s+/, ""));
+    else
+      out[out.length - 1] += `
+${line.trimEnd()}`;
   }
-  return items.map(parseCriterion).filter((c) => c !== null);
+  return out;
+}
+function parseCriteria(v, src = v) {
+  let pairs = [];
+  if (Array.isArray(v))
+    pairs = v.map((item, i) => [item, Array.isArray(src) ? src[i] : item]);
+  else if (typeof v === "string")
+    pairs = blockItems(v).map((item) => [item, item]);
+  else if (isMap(v) && !("text" in v)) {
+    pairs = Object.entries(v).map(([k, x]) => [{ [k]: x }, { [k]: isMap(src) ? src[k] : x }]);
+  } else if (v != null)
+    pairs = [[v, src]];
+  return pairs.map(([item, from]) => parseCriterion(item, from)).filter((c) => c !== null);
+}
+function readCriteria(v, yaml) {
+  if (v == null || Array.isArray(v) && v.every((item) => isMap(item) && typeof item.text === "string"))
+    return parseCriteria(v);
+  let src = v;
+  try {
+    src = load(yaml, { schema: FAILSAFE_SCHEMA }).acceptance_criteria;
+  } catch {
+  }
+  return parseCriteria(v, src);
 }
 function parseDocument(item) {
   if (typeof item === "string" && item.trim())
     return { label: item.trim(), target: item.trim() };
   if (!item || typeof item !== "object" || !("target" in item))
+    return null;
+  if ([item.target, item.label].some((x) => x !== null && typeof x === "object"))
     return null;
   const target = asString(item.target);
   if (!target)
@@ -3773,7 +3807,7 @@ function loadEntity(text) {
   return {
     name: asString(raw.name),
     description: asString(raw.description),
-    acceptanceCriteria: parseCriteria(raw.acceptance_criteria),
+    acceptanceCriteria: readCriteria(raw.acceptance_criteria, text),
     documents: parseDocuments(raw.documents),
     status: optString(raw.status),
     role: optString(raw.role),
@@ -3795,7 +3829,7 @@ import { readdirSync as readdirSync5, readFileSync as readFileSync7, statSync as
 import { basename as basename2, dirname as dirname2, join as join8 } from "node:path";
 
 // ../board/dist/checklist.js
-var CHECKBOX = /^\s*-\s*\[([ xX])\]\s*(.*)$/;
+var CHECKBOX = /^\s*-\s*\[([ xX])\]\s*([\s\S]*)$/;
 var INDENT = /^(?: {2}|\t)/;
 var ESCAPABLE = /^(\s*)(\\*-\s*\[[ xX]\])/;
 var ESCAPED = /^(\s*)\\(\\*-\s*\[[ xX]\])/;
@@ -4476,7 +4510,7 @@ function parseCriteriaString(s) {
 }
 
 // src/board.ts
-function readCriteria(rendered) {
+function readCriteria2(rendered) {
   return parseCriteriaString(rendered).map((c) => c.text);
 }
 function readBoard(repoRoot) {
@@ -4495,7 +4529,7 @@ function readBoard(repoRoot) {
           name: task.name,
           mission: mission.id,
           campaign: campaign.id,
-          criteria: readCriteria(task.acceptanceCriteria)
+          criteria: readCriteria2(task.acceptanceCriteria)
         });
         missionOfTask.set(task.id, mission.id);
         missionNameOfTask.set(task.id, mission.title);

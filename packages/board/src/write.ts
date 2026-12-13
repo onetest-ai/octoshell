@@ -39,12 +39,14 @@ export function parseCriteriaString(s: string): AcceptanceCriterion[] {
  * matched by its text; one whose text was edited, by its place in a list of the same length.
  */
 function keepAnnotations(old: AcceptanceCriterion[], next: AcceptanceCriterion[]): AcceptanceCriterion[] {
-  const asSent = parseChecklist(renderChecklist(old)).map((c) => c.text);
+  const asSent = old.map((c) => parseChecklist(renderChecklist([c]))[0]?.text);
   const free = new Set(old.keys());
-  const same = next.map((c, i) => {
-    const at = free.has(i) && asSent[i] === c.text ? i : [...free].find((k) => asSent[k] === c.text);
-    if (at !== undefined) free.delete(at);
-    return at;
+  // Items still in their place first, so a reworded item cannot claim another one's annotations.
+  const same = next.map((c, i) => (asSent[i] === c.text && free.delete(i) ? i : undefined));
+  next.forEach((c, i) => {
+    if (same[i] !== undefined) return;
+    same[i] = [...free].find((k) => asSent[k] === c.text);
+    if (same[i] !== undefined) free.delete(same[i]!);
   });
   return next.map((c, i) => {
     const at = same[i];

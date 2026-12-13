@@ -13,7 +13,7 @@ export interface ChecklistItem {
   done: boolean;
 }
 
-const CHECKBOX = /^\s*-\s*\[([ xX])\]\s*(.*)$/;
+const CHECKBOX = /^\s*-\s*\[([ xX])\]\s*([\s\S]*)$/;
 const INDENT = /^(?: {2}|\t)/;
 const ESCAPABLE = /^(\s*)(\\*-\s*\[[ xX]\])/;
 const ESCAPED = /^(\s*)\\(\\*-\s*\[[ xX]\])/;
