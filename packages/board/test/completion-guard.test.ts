@@ -7,9 +7,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, renameSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createCampaign, createMission, createTask, setStatus, setCriterion, updateBrief } from "../src/index.js";
 
@@ -24,10 +24,12 @@ interface Guard {
   HEADINGS: { gate: string; completion: string; override: string };
   latestRecord: (notes: string, heading: string) => GuardRecord | null;
   hasOverride: (notes: string) => boolean;
+  appendRecord: (notes: string | undefined, record: string) => string;
   repoRootOf: (dir: string) => string | null;
   boardRelPath: (repoRoot: string, missionDir: string) => string;
   trackedChanges: (repoRoot: string, missionDir: string) => string[];
   isCurrent: (repoRoot: string, commit: string, missionDir: string) => boolean;
+  currencyIssue: (repoRoot: string, commit: string, missionDir: string) => string | null;
   headCommit: (repoRoot: string) => string;
   scriptsDir: (repoRoot: string | null) => string;
   doneProblems: (a: { missionDir: string; fields: Record<string, unknown> }) => Problem[];
@@ -131,22 +133,62 @@ describe("HEADINGS", () => {
 });
 
 describe("latestRecord", () => {
-  it("returns the record with the latest timestamp, even when it is written above an earlier one", () => {
-    const notes = [
-      "intro",
-      completionRecord("2026-11-27T12:00:00Z", "b".repeat(40), { verdict: "red" }),
-      "",
-      completionRecord("2026-11-27T10:00:00Z", "a".repeat(40)),
-    ].join("\n");
-    const r = guard.latestRecord(notes, "Completion gate");
-    expect(r?.at).toBe("2026-11-27T12:00:00Z");
+  it("the last record in the notes wins, whatever its timestamp (C6)", () => {
+    const notes = [gateRecord("2099-01-01T00:00:00Z", "a".repeat(40), "green"), "", gateRecord("2026-11-27T10:00:00Z", "b".repeat(40), "red")].join("\n");
+    const r = guard.latestRecord(notes, "Gate checks");
     expect(r?.fields.verdict).toBe("red");
-    expect(r?.fields.commit).toBe("b".repeat(40));
+    expect(r?.at).toBe("2026-11-27T10:00:00Z");
   });
 
-  it("on a timestamp tie, the record lower in the notes wins", () => {
-    const notes = [gateRecord("2026-11-27T10:00:00Z", "a".repeat(40), "red"), gateRecord("2026-11-27T10:00:00Z", "b".repeat(40))].join("\n");
-    expect(guard.latestRecord(notes, "Gate checks")?.fields.verdict).toBe("green");
+  it("a record inside a fenced block is no record (C5)", () => {
+    for (const fence of ["```", "~~~", "````"]) {
+      const notes = ["Example:", fence, gateRecord("2026-11-27T10:00:00Z", "a".repeat(40), "green"), fence].join("\n");
+      expect(guard.latestRecord(notes, "Gate checks")).toBeNull();
+    }
+  });
+
+  it("a fenced ## line does not end the record around it, and a real record after a fence counts (C5)", () => {
+    const notes = [gateRecord("2026-11-27T10:00:00Z", "a".repeat(40), "red"), "```", "## not a heading", "Verdict: green", "```", "Note: after"].join("\n");
+    const r = guard.latestRecord(notes, "Gate checks");
+    expect(r?.fields.verdict).toBe("red");
+    expect(r?.lines).toContain("Note: after");
+  });
+
+  // [name, text before the record, whether the record after it counts]
+  const FENCE_TEXTS: [string, string, boolean][] = [
+    ["a list-item fence", "- re-ran QA:\n- ```\n  2 failed\n  ```", true],
+    ["a list-item fence with CRLF", "- ```\r\n  2 failed\r\n  ```\r", true],
+    ["a nested ordered list-item fence", "- 1. ```\n     x\n     ```", true],
+    ["an inline three-backtick code span", "```pnpm test``` fails", true],
+    ["~~~ around ```", "~~~\n```\n~~~", true],
+    ["a longer closer with trailing blanks", "```\nx\n````` \t", true],
+    ["an unclosed fence", "```\n2 failed", false],
+    ["a closer with text after it", "```\nx\n```js", false],
+    ["a shorter fence line inside a longer fence", "````\n```\nx\n```", false],
+    ["a plain fence with a closer indented four spaces", "```\nx\n    ```", false],
+  ];
+  it.each(FENCE_TEXTS)("fences: after %s, a record pasted as is counts: %j -> %s", (_n, text, counts) => {
+    const notes = `${text}\n${gateRecord("2026-11-27T10:00:00Z", "a".repeat(40))}`;
+    expect(guard.latestRecord(notes, "Gate checks") !== null).toBe(counts);
+  });
+  it.each(FENCE_TEXTS)("appendRecord: after %s, the appended record always counts", (_n, text) => {
+    const old = gateRecord("2026-11-27T10:00:00Z", "a".repeat(40));
+    const red = gateRecord("2026-11-27T11:00:00Z", "b".repeat(40), "red");
+    for (const tail of ["", "\n"]) {
+      const notes = guard.appendRecord(`${old}\n\n${text}${tail}`, red);
+      expect(guard.latestRecord(notes, "Gate checks")?.fields.verdict).toBe("red");
+      expect(notes.endsWith(`\n\n${red}`)).toBe(true);
+    }
+  });
+
+  it("appendRecord closes an open fence with its own characters and adds nothing else", () => {
+    expect(guard.appendRecord(undefined, "R")).toBe("R");
+    expect(guard.appendRecord("", "R")).toBe("R");
+    expect(guard.appendRecord("a", "R")).toBe("a\n\nR");
+    expect(guard.appendRecord("a\n", "R")).toBe("a\n\nR");
+    expect(guard.appendRecord("```\na\n```", "R")).toBe("```\na\n```\n\nR");
+    expect(guard.appendRecord("~~~~ text\n```\na", "R")).toBe("~~~~ text\n```\na\n~~~~\n\nR");
+    expect(guard.appendRecord("- ```\n  a\n", "R")).toBe("- ```\n  a\n```\n\nR");
   });
 
   it("never matches an override record or a legacy `: GREEN` heading as a Completion gate", () => {
@@ -209,6 +251,31 @@ describe("git helpers", () => {
     writeFileSync(join(repo, "src.txt"), "two\n");
     expect(guard.isCurrent(repo, head, b.missionDir)).toBe(false);
     expect(guard.trackedChanges(repo, b.missionDir)).toEqual([" M src.txt"]);
+  });
+
+  it("a staged change undone in the working tree makes a record stale (C4)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    const head = commitAll(repo);
+    writeFileSync(join(repo, "src.txt"), "two\n");
+    git(repo, "add", "src.txt");
+    writeFileSync(join(repo, "src.txt"), "one\n");
+    expect(guard.isCurrent(repo, head, b.missionDir)).toBe(false);
+    expect(guard.currencyIssue(repo, head, b.missionDir)).toMatch(/uncommitted tracked changes/);
+  });
+
+  it("names why a commit is not current (H4)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    const oldHead = commitAll(repo);
+    writeFileSync(join(repo, "src.txt"), "two\n");
+    const head = commitAll(repo);
+    const md = b.missionDir;
+    expect(guard.currencyIssue(repo, head, md)).toBeNull();
+    expect(guard.currencyIssue(repo, "HEAD", md)).toMatch(/not a full 40-hex/);
+    expect(guard.currencyIssue(repo, head.toUpperCase(), md)).toMatch(/not a full 40-hex/);
+    expect(guard.currencyIssue(repo, "f".repeat(40), md)).toMatch(/^its commit ffffffffffff is not in this repository/);
+    expect(guard.currencyIssue(repo, oldHead, md)).toBe("the code changed since its commit");
   });
 
   it("isCurrent is false for an unknown commit, a malformed commit, and a non-repository", () => {
@@ -401,6 +468,124 @@ describe("doneProblems", () => {
   });
 });
 
+describe("doneProblems: smoke-test checks", () => {
+  it("git missing is not 'not a git repository' (H3)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    commitAll(repo);
+    const empty = join(tmp, "empty-path");
+    mkdirSync(empty);
+    const src =
+      `import * as g from ${JSON.stringify(GUARD)};` +
+      "const [md, f] = JSON.parse(process.argv[1]);" +
+      "process.stdout.write(JSON.stringify(g.doneProblems({ missionDir: md, fields: f })));";
+    const out = execFileSync(process.execPath, ["--input-type=module", "-e", src, JSON.stringify([b.missionDir, fieldsOf(b)])], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: empty },
+    });
+    const problems = JSON.parse(out) as Problem[];
+    expect(problems.find((p) => p.check === "git")?.message).toMatch(/^git was not found on PATH/);
+    expect(checks(problems)).not.toContain("gate-checks");
+  });
+
+  it("a mission with no acceptance criteria cannot be done (C7)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const head = commitAll(repo);
+    setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head, { qa: "0/0" })].join("\n\n"));
+    const ps = guard.doneProblems({ missionDir: b.missionDir, fields: { ...fieldsOf(b), acceptanceCriteria: [] } });
+    const p = ps.find((x) => x.check === "criteria");
+    expect(p?.message).toBe("the mission has no acceptance criteria");
+    expect(p?.next).toMatch(/set-criterion\.js .* add "<criterion>"/);
+  });
+
+  it("pending-human tells the agent to wait for the person, not to rerun phases 2-3 (M5)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const head = commitAll(repo);
+    setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head, { verdict: "pending-human" })].join("\n\n"));
+    const p = guard.doneProblems({ missionDir: b.missionDir, fields: fieldsOf(b) }).find((x) => x.check === "completion-gate")!;
+    expect(p.message).toMatch(/a human must check/);
+    expect(p.next).toMatch(/set-status\.js .* 'M1 - .*' awaiting approval/);
+    expect(p.next).toMatch(/gate-record\.mjs .* --verdict green --qa 1\/1 --still-open 0 --note "human check: <who>, <what was checked>"/);
+    expect(p.next).not.toMatch(/phases 2-3/);
+  });
+
+  it("the pending-human command is safe to paste for any title", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const head = commitAll(repo);
+    setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head, { verdict: "pending-human" })].join("\n\n"));
+    const f = { ...fieldsOf(b), name: 'M1 "x" $HOME `id` it\'s! done' };
+    const p = guard.doneProblems({ missionDir: b.missionDir, fields: f }).find((x) => x.check === "completion-gate")!;
+    expect(p.next).toContain(`'M1 "x" $HOME \`id\` it'\\''s! done' awaiting approval`);
+  });
+
+  it("a symlinked mission folder still finds the campaign's tests (C1)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    writeTc(b, "fail");
+    commitAll(repo);
+    const link = join(tmp, "link");
+    symlinkSync(b.missionDir, link);
+    expect(checks(guard.doneProblems({ missionDir: link, fields: fieldsOf(b) }))).toContain("tests");
+  });
+
+  /** A finished board with both records green, whose mission folder is a symlink to a folder outside the campaign. */
+  function linkedMission(): { b: Board; fields: Record<string, unknown> } {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const store = join(repo, ".octobots", "store");
+    renameSync(b.missionDir, store);
+    symlinkSync(store, b.missionDir);
+    const head = commitAll(repo);
+    // The board writers do not follow a symlinked mission folder, so the notes are passed in, not written.
+    const notes = [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head)].join("\n\n");
+    return { b, fields: { ...fieldsOf(b), notes } };
+  }
+  it("missions/m1 itself a symlink: the campaign folder of the path given is checked (M-3)", () => {
+    const { b, fields } = linkedMission();
+    expect(guard.doneProblems({ missionDir: b.missionDir, fields })).toEqual([]);
+    writeTc(b, "fail");
+    const ps = guard.doneProblems({ missionDir: b.missionDir, fields });
+    expect(checks(ps)).toEqual(["tests"]);
+    expect(ps[0]?.message).toBe("1 test case(s) not passed: TC-001_works.md (fail)");
+  });
+
+  it("a campaign reached through a symlink is checked once (M-3)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    writeTc(b, "fail");
+    commitAll(repo);
+    const link = join(tmp, "camp");
+    symlinkSync(b.campaignDir, link);
+    const p = guard.doneProblems({ missionDir: join(link, relative(b.campaignDir, b.missionDir)), fields: fieldsOf(b) }).find((x) => x.check === "tests");
+    expect(p?.message).toBe("1 test case(s) not passed: TC-001_works.md (fail)");
+  });
+
+  it("a tests/m<n> that exists but cannot be read is a tests problem, not 'no tests' (M-2)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    finish(b);
+    const dir = join(b.campaignDir, "tests", "m1");
+    rmSync(dir, { recursive: true });
+    writeFileSync(dir, "not a folder\n"); // ENOTDIR: holds for any user, root included
+    const head = commitAll(repo);
+    setNotes(b, [gateRecord("2026-11-27T10:00:00Z", head), completionRecord("2026-11-27T10:30:00Z", head)].join("\n\n"));
+    const ps = guard.doneProblems({ missionDir: b.missionDir, fields: fieldsOf(b) });
+    expect(checks(ps)).toEqual(["tests"]);
+    expect(ps[0]?.message).toContain(`cannot read ${dir}: ENOTDIR`);
+    expect(ps[0]?.message).not.toContain("\n");
+  });
+});
+
 describe("atRestWarning", () => {
   const done = (notes?: string): Record<string, unknown> => ({ name: "M1 - Guard", status: "done", notes });
 
@@ -409,15 +594,47 @@ describe("atRestWarning", () => {
     expect(guard.atRestWarning(done(completionRecord("2026-11-27T10:30:00Z", "a".repeat(40), { verdict: "red" })))).toEqual(expect.any(String));
   });
 
-  it("is null with a legacy GREEN heading, an override, or a green record of any age", () => {
-    expect(guard.atRestWarning(done("## Completion gate (2026-10-05): GREEN — all good"))).toBeNull();
+  it("is null with an override, or a green record of any age", () => {
     expect(guard.atRestWarning(done("## Completion gate overridden (2026-11-27T11:00:00Z)\nwhy"))).toBeNull();
     expect(guard.atRestWarning(done(completionRecord("2020-01-01T00:00:00Z", "0".repeat(40))))).toBeNull();
-    const greenThenRed = [
-      completionRecord("2026-11-27T10:00:00Z", "a".repeat(40)),
-      completionRecord("2026-11-27T12:00:00Z", "a".repeat(40), { verdict: "red" }),
-    ].join("\n");
-    expect(guard.atRestWarning(done(greenThenRed))).toBeNull();
+  });
+
+  const LEGACY: [string, boolean][] = [
+    ["## Completion gate (2026-10-08): GREEN", false],
+    ["## Completion gate (2026-10-08) - GREEN", false],
+    ["## Completion gate (2026-10-09), green", false],
+    ["## Mission completion gate (2026-10-27) — GREEN", false],
+    ["## Mission-completion gate (2026-10-09), GREEN. All checks pass", false],
+    ["## Completion gate 2026-10-15: GREEN (lint, tests)", false],
+    ["## Completion gate — GREEN (2026-10-20, Max)", false],
+    ["## Completion gate, 2026-10-22: GREEN", false],
+    ["## Mission completion gate (2026-10-23): GREEN except a flaky e2e", false],
+    ["## Completion gate (2026-11-27): GREEN? NO, RED", true],
+    ["## Completion gate (2026-11-27): not green", true],
+    ["## Completion gate overridden by hand: GREEN", true],
+    ["### Completion gate (2026-10-08): GREEN", true],
+    ["```\n## Completion gate (2026-10-08): GREEN\n```", true],
+    ["## Completion gate (2026-10-08): GREEN\n\n## Completion gate (2026-10-09): RED", true],
+    ["## Completion gate (2026-10-08): RED\n\n## Completion gate (2026-10-09): GREEN", false],
+    ["## Completion gate (2026-10-08): GREEN\n\n## Completion gate notes\nfollow-ups", false],
+  ];
+  it.each(LEGACY)("legacy heading %j warns: %s", (notes, warns) => {
+    expect(guard.atRestWarning(done(notes)) !== null).toBe(warns);
+  });
+
+  it("the last completion event decides (document order)", () => {
+    const green = completionRecord("2026-11-27T10:00:00Z", "a".repeat(40));
+    const red = completionRecord("2026-11-27T12:00:00Z", "a".repeat(40), { verdict: "red" });
+    expect(guard.atRestWarning(done([green, red].join("\n\n")))).toEqual(expect.any(String));
+    expect(guard.atRestWarning(done([red, "## Completion gate overridden (2026-11-27T11:00:00Z)\nwhy"].join("\n\n")))).toBeNull();
+    expect(guard.atRestWarning(done(["## Completion gate (2026-10-08): GREEN", red].join("\n\n")))).toEqual(expect.any(String));
+  });
+
+  it("reads Verdict like the guard does: a lowercase key counts", () => {
+    const lower = completionRecord("2026-11-27T10:00:00Z", "a".repeat(40)).replace("Verdict:", "verdict:");
+    expect(guard.atRestWarning(done(lower))).toBeNull();
+    const red = lower.replace("verdict: green", "verdict: red");
+    expect(guard.atRestWarning(done(red))).toEqual(expect.any(String));
   });
 
   it("is null for a mission that is not done", () => {

@@ -172,10 +172,10 @@ describe("resources/shipped-skills.json.br (committed store)", () => {
     expect(Object.keys(store.bodies).sort()).toEqual([...store.order].sort());
   });
 
-  it("stays within the 333 KB budget", () => {
-    // 309068 bytes when every judged pack file was first indexed (v62), plus 10%. The two vendored
-    // files are about 66 KB of it.
-    expect(readFileSync(STORE_PATH).length).toBeLessThanOrEqual(333 * 1024);
+  it("stays within the 368 KB budget", () => {
+    // 342289 bytes at v65, plus 10%. The store only grows: it keeps every shipped build. The two
+    // vendored files are about 66 KB of it.
+    expect(readFileSync(STORE_PATH).length).toBeLessThanOrEqual(368 * 1024);
   });
 });
 

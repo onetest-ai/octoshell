@@ -150,6 +150,71 @@
       "name": "empty file",
       "agents": "",
       "declared": false
+    },
+    {
+      "name": "a fence opened on a list item closes at its indented closer",
+      "agents": "- run:\n- ```\n  npm test\n  ```\n\n## Test lanes\nfast: a\ncoverage: b\n",
+      "declared": true
+    },
+    {
+      "name": "a fence under nested and ordered list markers",
+      "agents": "- 1. ```sh\n     npm test\n     ```\n\n## Test lanes\nfast: a\ncoverage: b\n",
+      "declared": true
+    },
+    {
+      "name": "a list-item fence closed by a tab-indented closer",
+      "agents": "2) ~~~\n\tx\n\t~~~\n## Test lanes\nfast: a\ncoverage: b\n",
+      "declared": true
+    },
+    {
+      "name": "a list-item fence with CRLF line endings",
+      "agents": "- ```\r\n  x\r\n  ```\r\n## Test lanes\r\nfast: a\r\ncoverage: b\r\n",
+      "declared": true
+    },
+    {
+      "name": "a heading inside a list-item fence is not a heading",
+      "agents": "- ```\n## Test lanes\nfast: a\ncoverage: b\n  ```\n",
+      "declared": false
+    },
+    {
+      "name": "an inline code span of three backticks opens no fence",
+      "agents": "```npm test``` fails here\n\n## Test lanes\nfast: a\ncoverage: b\n",
+      "declared": true
+    },
+    {
+      "name": "a shorter fence inside a longer one does not close it",
+      "agents": "````md\n```\nx\n```\n## Test lanes\nfast: a\ncoverage: b\n````\n",
+      "declared": false
+    },
+    {
+      "name": "backticks inside a tilde fence are content",
+      "agents": "~~~\n```\n~~~\n## Test lanes\nfast: a\ncoverage: b\n",
+      "declared": true
+    },
+    {
+      "name": "a fence line with text after it is no closer",
+      "agents": "```\n```js\n## Test lanes\nfast: a\ncoverage: b\n```\n",
+      "declared": false
+    },
+    {
+      "name": "a longer closer with trailing blanks closes",
+      "agents": "```\nx\n`````  \n## Test lanes\nfast: a\ncoverage: b\n",
+      "declared": true
+    },
+    {
+      "name": "a tab-indented fence line opens nothing",
+      "agents": "\t```\n## Test lanes\nfast: a\ncoverage: b\n",
+      "declared": true
+    },
+    {
+      "name": "a closer indented four spaces does not close a plain fence",
+      "agents": "```\n    ```\n## Test lanes\nfast: a\ncoverage: b\n```\n",
+      "declared": false
+    },
+    {
+      "name": "a fence that never closes hides the section",
+      "agents": "```\nx\n\n## Test lanes\nfast: a\ncoverage: b\n",
+      "declared": false
     }
   ]
 }

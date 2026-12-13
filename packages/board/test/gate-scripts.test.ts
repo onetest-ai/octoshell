@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, realpathSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,6 +17,7 @@ const SCRIPTS = resolve(
 );
 const entityIo = (await import(pathToFileURL(join(SCRIPTS, "entity-io.mjs")).href)) as {
   readEntity: (file: string, format: string) => { notes?: string };
+  dumpEntity: (kind: string, fields: { notes?: string }) => string;
 };
 const guard = (await import(pathToFileURL(join(SCRIPTS, "completion-guard.mjs")).href)) as {
   latestRecord: (notes: string, heading: string) => { fields: Record<string, string>; lines: string[] } | null;
@@ -147,6 +148,38 @@ describe("gate-record.mjs", () => {
     const r = run("gate-record.mjs", [dir, "--verdict", "green", "--qa", "1/1", "--still-open", "0"]);
     expect(r.code).toBe(3);
   });
+  it("refuses green for a mission with no criteria (C7)", () => {
+    const repo = initRepo();
+    const dir = makeMission(repo, 0);
+    commitAll(repo);
+    const r = run("gate-record.mjs", [dir, "--verdict", "green", "--qa", "0/0", "--still-open", "0"]);
+    expect(r.code).toBe(3);
+    expect(r.err).toMatch(/the mission has no acceptance criteria/);
+    expect(notesOf(dir)).not.toContain("Completion gate");
+  });
+
+  it("an unreadable mission exits 2 in one line (M2)", () => {
+    const repo = initRepo();
+    const dir = makeMission(repo, 1);
+    writeFileSync(join(dir, "mission.yaml"), "name: [unclosed\n");
+    const r = run("gate-record.mjs", [dir, "--verdict", "red", "--qa", "0/1", "--still-open", "0"]);
+    expect(r.code).toBe(2);
+    expect(r.err.trim()).toMatch(/^gate-record: cannot read .*mission\.yaml: [^\n]+$/);
+  });
+
+  it("git missing: says so, not 'not a git repository' (H3)", () => {
+    const repo = initRepo();
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    const empty = join(tmp, "empty");
+    mkdirSync(empty);
+    const r = spawnSync(process.execPath, [join(SCRIPTS, "gate-record.mjs"), dir, "--verdict", "green", "--qa", "1/1", "--still-open", "0"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: empty },
+    });
+    expect(r.status).toBe(3);
+    expect(r.stderr).toMatch(/git was not found on PATH/);
+  });
 });
 
 describe("gate-checks.mjs", () => {
@@ -207,6 +240,28 @@ describe("gate-checks.mjs", () => {
     expect(r.err).toContain("warning");
   });
 
+  it("a list-item fence above the section does not hide the coverage lane (I-2)", () => {
+    const repo = initRepo();
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n\n- build:\n- ```\n  make\n  ```\n\n## Test lanes\n\n- fast: `true`\n- coverage: `false`\n");
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    const r = run("gate-checks.mjs", [dir]);
+    expect(r.code).toBe(1);
+    expect(record(dir)?.lines).toEqual(expect.arrayContaining(["Verdict: red", "Lane: coverage `false`", "Exit: 1"]));
+  });
+
+  it("counts more than 1 MiB of parked tests instead of reporting an error (M-1)", () => {
+    const repo = initRepo();
+    const skip = "it." + "skip";
+    const count = 9000;
+    writeFileSync(join(repo, "x.test.ts"), `${skip}("${"a".repeat(90)}", () => {});\n`.repeat(count));
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    const r = run("gate-checks.mjs", [dir]);
+    expect(r.code).toBe(1);
+    expect(record(dir)?.lines).toContain(`Parked: ${count} unsigned`);
+  });
+
   it("is red when a committed test is parked", () => {
     const repo = initRepo();
     const skip = "it." + "skip"; // built at run time so the repo's own parked-test scan does not flag this file
@@ -254,6 +309,96 @@ describe("gate-checks.mjs", () => {
     expect(run("gate-checks.mjs", [dir]).code).toBe(3);
   });
 
+  it("a redirection is not a placeholder: the lane runs and comes out red (C3)", () => {
+    const { dir } = setup("- coverage: `false < /dev/null 2>&1`");
+    const r = run("gate-checks.mjs", [dir]);
+    expect(r.code).toBe(1);
+    expect(notesOf(dir)).toMatch(/Verdict: red\nCommit: [0-9a-f]{40}\nLane: coverage `false < \/dev\/null 2>&1`\nExit: 1/);
+  });
+
+  it("an identifier placeholder still skips the lane", () => {
+    const { dir } = setup("- coverage: `pnpm --filter <pkg> test`");
+    expect(run("gate-checks.mjs", [dir]).code).toBe(0);
+    expect(notesOf(dir)).toMatch(/Lane: none[^\n]*\nExit: skipped/);
+  });
+
+  it("an input redirection with no closing > runs (C3)", () => {
+    const repo = initRepo();
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n\n## Test lanes\n\n- fast: `true`\n- coverage: `cat <in.txt`\n");
+    writeFileSync(join(repo, "in.txt"), "hi\n");
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    expect(run("gate-checks.mjs", [dir]).code).toBe(0);
+    expect(notesOf(dir)).toContain("Exit: 0");
+  });
+
+  it("reads the mission before the lane; bad YAML exits 2 in one line (M2)", () => {
+    const { dir } = setup("- coverage: `echo LANE_RAN`");
+    writeFileSync(join(dir, "mission.yaml"), "name: [unclosed\n");
+    commitAll(dir);
+    const r = run("gate-checks.mjs", [dir]);
+    expect(r.code).toBe(2);
+    expect(r.out).not.toContain("LANE_RAN");
+    expect(r.err).toMatch(/^gate-checks: cannot read .*mission\.yaml: /);
+    expect(r.err.trim().split("\n")).toHaveLength(1);
+  });
+
+  it("a mission deleted during the lane exits 2 and writes nothing (M2)", () => {
+    const repo = initRepo();
+    const dir0 = makeMission(repo, 1);
+    writeFileSync(join(repo, "AGENTS.md"), `# Agents\n\n## Test lanes\n\n- fast: \`true\`\n- coverage: \`rm ${join(dir0, "mission.yaml")}\`\n`);
+    commitAll(repo);
+    const r = run("gate-checks.mjs", [dir0]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/^gate-checks: cannot read /m);
+    expect(r.err).not.toMatch(/\n\s+at /);
+    expect(existsSync(join(dir0, "mission.yaml"))).toBe(false);
+  });
+
+  it("a lane that makes mission.yaml unparseable exits 2 and leaves the file as the lane left it (M2)", () => {
+    const repo = initRepo();
+    const dir0 = makeMission(repo, 1);
+    const file = join(dir0, "mission.yaml");
+    writeFileSync(join(repo, "AGENTS.md"), `# Agents\n\n## Test lanes\n\n- fast: \`true\`\n- coverage: \`printf 'name: [unclosed\\n' > ${file}\`\n`);
+    commitAll(repo);
+    const r = run("gate-checks.mjs", [dir0]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/^gate-checks: cannot read .*mission\.yaml: /m);
+    expect(readFileSync(file).equals(Buffer.from("name: [unclosed\n"))).toBe(true);
+  });
+
+  it("a FIFO AGENTS.md is not read: warns and skips the lane (H5)", () => {
+    const repo = initRepo();
+    execFileSync("mkfifo", [join(repo, "AGENTS.md")]);
+    const dir = makeMission(repo, 1);
+    git(repo, "add", ".octobots");
+    git(repo, "commit", "-q", "-m", "m");
+    const r = spawnSync("node", [join(SCRIPTS, "gate-checks.mjs"), dir], { encoding: "utf8", timeout: 8000 });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toMatch(/AGENTS\.md is not a readable regular file of at most 1 MiB/);
+    expect(notesOf(dir)).toMatch(/Exit: skipped/);
+  }, 10000);
+
+  it("keeps scan-parked's reason when Parked is error (M3)", () => {
+    const { dir } = setup("- coverage: `true`");
+    const copy = join(tmp, "skills", "mission-planner", "scripts");
+    cpSync(SCRIPTS, copy, { recursive: true });
+    const r = spawnSync("node", [join(copy, "gate-checks.mjs"), dir], { encoding: "utf8" });
+    expect(r.status).toBe(1);
+    const notes = notesOf(dir);
+    expect(notes).toMatch(/Parked: error\nNote: scan-parked: [^\n]+/);
+    expect(r.stderr).toMatch(/scan-parked: /);
+  });
+
+  it("git missing: says so, not 'not a git repository' (H3)", () => {
+    const { dir } = setup("- coverage: `true`");
+    const empty = join(tmp, "empty");
+    mkdirSync(empty);
+    const r = spawnSync(process.execPath, [join(SCRIPTS, "gate-checks.mjs"), dir], { encoding: "utf8", env: { ...process.env, PATH: empty } });
+    expect(r.status).toBe(3);
+    expect(r.stderr).toMatch(/git was not found on PATH/);
+  });
+
   it("exits 2 without a path or on a missing one", () => {
     expect(run("gate-checks.mjs", []).code).toBe(2);
     expect(run("gate-checks.mjs", [join(tmp, "nope")]).code).toBe(2);
@@ -281,4 +426,126 @@ describe("a board not named .octobots (add-campaign.js --root board)", () => {
     expect(done.out).toContain('octobots: status mission "M1 - Guard"');
     expect(done.out).toContain("-> done");
   });
+});
+
+describe("fences in the notes (C-1, I-1)", () => {
+  const TITLE = "M1 - Guard";
+  /** A committed mission with its one criterion ticked: only the two records are missing for done. */
+  function ready(): { dir: string; head: string } {
+    const repo = initRepo();
+    const dir = makeMission(repo, 1);
+    expect(run("set-criterion.js", [dir, "check", "1"]).code).toBe(0);
+    return { dir, head: commitAll(repo) };
+  }
+  /** Add `text` to the end of the mission's notes, as an agent does through entity-io.mjs. */
+  function addNote(dir: string, text: string): void {
+    const file = join(dir, "mission.yaml");
+    const fields = entityIo.readEntity(file, "yaml");
+    fields.notes = fields.notes ? `${fields.notes}\n\n${text}` : text;
+    writeFileSync(file, entityIo.dumpEntity("mission", fields));
+  }
+  const greenRecords = (dir: string): void => {
+    expect(run("gate-checks.mjs", [dir]).code).toBe(0);
+    expect(run("gate-record.mjs", [dir, "--verdict", "green", "--qa", "1/1", "--still-open", "0"]).code).toBe(0);
+  };
+  const done = (dir: string, ...more: string[]) => run("set-status.js", [dir, TITLE, "done", ...more]);
+  const statusLine = (dir: string): string | undefined => /^status: .*$/m.exec(readFileSync(join(dir, "mission.yaml"), "utf8"))?.[0];
+
+  const TEXTS: [string, string][] = [
+    ["a fence opened on a list item", "- re-ran QA:\n- ```\n  2 failed\n  ```"],
+    ["an unclosed fence", "```\n2 failed"],
+    ["a line starting with inline code in three backticks", "```pnpm test``` fails"],
+  ];
+
+  it.each(TEXTS)("green records, then %s, then a red record: done is refused", (_n, text) => {
+    const { dir } = ready();
+    greenRecords(dir);
+    addNote(dir, text);
+    expect(run("gate-record.mjs", [dir, "--verdict", "red", "--qa", "0/1", "--still-open", "1"]).code).toBe(0);
+    const r = done(dir);
+    expect(r.code).toBe(3);
+    expect(r.err).toContain("its Verdict is red, not green");
+    expect(statusLine(dir)).toBe("status: draft");
+  });
+
+  it.each(TEXTS)("%s, then green records: done is reached", (_n, text) => {
+    const { dir } = ready();
+    addNote(dir, text);
+    greenRecords(dir);
+    const r = done(dir);
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    expect(statusLine(dir)).toBe("status: done");
+  });
+
+  it.each(TEXTS)("a red Gate checks record after %s beats the earlier green", (_n, text) => {
+    const { dir } = ready();
+    greenRecords(dir);
+    addNote(dir, text);
+    // The copied scripts have no mission-execution sibling, so the parked-test scan fails: a red record on the same commit.
+    const copy = join(tmp, "skills", "mission-planner", "scripts");
+    cpSync(SCRIPTS, copy, { recursive: true });
+    expect(spawnSync("node", [join(copy, "gate-checks.mjs"), dir], { encoding: "utf8" }).status).toBe(1);
+    const r = done(dir);
+    expect(r.code).toBe(3);
+    expect(r.err).toMatch(/the latest Gate checks record \([^)]+\) is red, not green/);
+  });
+
+  it("example records inside a four-backtick block that holds a three-backtick block are no records (I-1)", () => {
+    const { dir, head } = ready();
+    const at = "2026-11-27T10:00:00Z";
+    const example = [
+      "````md", "```",
+      `## Gate checks (${at})`, "Verdict: green", `Commit: ${head}`, "",
+      `## Completion gate (${at})`, "Verdict: green", `Commit: ${head}`, "QA: 1/1 criteria passed", "Review: stillOpen=0",
+      "```", "````",
+    ].join("\n");
+    addNote(dir, example);
+    const r = done(dir);
+    expect(r.code).toBe(3);
+    expect(r.err).toContain("no Gate checks record in the mission notes");
+    expect(r.err).toContain("no Completion gate record in the mission notes");
+  });
+
+  it("an override forced onto notes with an open fence is recorded outside it", () => {
+    const { dir } = ready();
+    addNote(dir, "```\n2 failed");
+    expect(done(dir, "--force=shipping anyway").code).toBe(0);
+    expect(notesOf(dir)).toMatch(/^```\n2 failed\n```\n\n## Completion gate overridden \([^)]+\)\nshipping anyway\nFailed: /);
+    expect(done(dir).err).toBe(""); // the at-rest check sees the override
+  });
+
+  it("an at-rest override on notes with an open fence is recorded outside it", () => {
+    const { dir } = ready();
+    addNote(dir, "~~~~\n2 failed");
+    const file = join(dir, "mission.yaml");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^status: .*$/m, "status: done"));
+    expect(done(dir).err).toContain("no green Completion gate record");
+    expect(done(dir, "--force=closed by hand").code).toBe(0);
+    expect(notesOf(dir)).toMatch(/^~~~~\n2 failed\n~~~~\n\n## Completion gate overridden \(/);
+    expect(done(dir).err).toBe("");
+  });
+
+  it("a plan-review override on notes with an open fence is recorded outside it", () => {
+    const { dir } = ready();
+    addNote(dir, "```\n2 failed");
+    expect(run("set-status.js", [dir, TITLE, "executing", "--force=urgent"]).code).toBe(0);
+    expect(notesOf(dir)).toMatch(/^```\n2 failed\n```\n\n## Plan review overridden \([^)]+\)\nurgent$/);
+  });
+
+  it.each([["without --force", []], ["with --force", ["--force=anyway"]]])(
+    "checks that cannot run exit 2 in one line and write nothing, %s (I-3)",
+    (_n, force) => {
+      const { dir } = ready();
+      rmSync(join(dir, "tasks"), { recursive: true, force: true });
+      writeFileSync(join(dir, "tasks"), "not a folder\n");
+      const before = readFileSync(join(dir, "mission.yaml"), "utf8");
+      const r = run("set-status.js", [join(dir, "..", ".."), TITLE, "done", ...force]);
+      expect(r.code).toBe(2);
+      expect(r.err.trim()).toMatch(/^set-status: cannot check [^\n]+: ENOTDIR[^\n]*$/);
+      expect(r.err).toContain(dir);
+      expect(r.out).toBe("");
+      expect(readFileSync(join(dir, "mission.yaml"), "utf8")).toBe(before);
+    },
+  );
 });

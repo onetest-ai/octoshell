@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dumpEntity, readEntity, resolveEntityFile } from "./entity-io.mjs";
-import { headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
+import { appendRecord, headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
 import { parseTestLanes } from "./lanes.mjs";
+import { readRegularFile } from "./pending-io.mjs";
 
 // Run the mechanical part of the mission completion gate (the coverage lane from AGENTS.md
 // § Test lanes, then the parked-test scan) and write the `## Gate checks (<ISO>)` record into the
@@ -13,12 +14,12 @@ import { parseTestLanes } from "./lanes.mjs";
 // run killed before it writes nothing.
 //
 // Usage: gate-checks.mjs <mission-dir|mission.yaml>
-// Exit codes: 0 green, 1 red, 2 usage, 3 refused (not a git repository, or tracked changes outside
-// the board).
+// Exit codes: 0 green, 1 red, 2 usage or an unreadable mission, 3 refused (not a git repository, git
+// missing, or tracked changes outside the board).
 const USAGE = "usage: gate-checks.mjs <mission-dir|mission.yaml>";
-const usage = (msg) => {
+const usage = (msg, showUsage = true) => {
   if (msg) console.error(`gate-checks: ${msg}`);
-  console.error(USAGE);
+  if (showUsage) console.error(USAGE);
   process.exit(2);
 };
 const refuse = (msg) => {
@@ -34,7 +35,23 @@ const resolved = resolveEntityFile(arg, ["mission"]);
 if (!resolved) usage(`no mission found at ${arg}`);
 const missionDir = dirname(resolved.file);
 
-const repoRoot = repoRootOf(missionDir);
+// The mission is read before anything runs, and again at write time: a broken or deleted one exits 2.
+const readMission = () => {
+  try {
+    return readEntity(resolved.file, resolved.format);
+  } catch (e) {
+    usage(`cannot read ${resolved.file}: ${String(e?.message ?? e).split("\n")[0]}`, false);
+  }
+};
+readMission();
+
+let repoRoot;
+try {
+  repoRoot = repoRootOf(missionDir);
+} catch (e) {
+  if (e?.code !== "ENOGIT") throw e;
+  refuse("git was not found on PATH; install git, or use set-status.js --force=<reason> instead");
+}
 if (!repoRoot) refuse("the mission is not in a git repository, so the record cannot name a commit; use set-status.js --force=<reason> instead");
 let commit;
 try {
@@ -49,15 +66,19 @@ try {
 
 // The lane: the `coverage` command, unless it is missing or still holds a <placeholder>.
 let command = null;
+let warned = false;
 try {
-  const lanes = parseTestLanes(readFileSync(join(repoRoot, "AGENTS.md"), "utf8"));
-  if (lanes.coverage && !/<[^>]*>/.test(lanes.coverage)) command = lanes.coverage;
-} catch {
-  // no AGENTS.md: no lane
+  const lanes = parseTestLanes(readRegularFile(join(repoRoot, "AGENTS.md"), { max: 1024 * 1024 }));
+  if (lanes.coverage && !/<[A-Za-z][\w-]*>/.test(lanes.coverage)) command = lanes.coverage;
+} catch (e) {
+  if (e?.code !== "ENOENT") {
+    console.error("gate-checks: warning: AGENTS.md is not a readable regular file of at most 1 MiB, so its § Test lanes could not be read; running the parked-test scan only");
+    warned = true;
+  }
 }
 let exit = "skipped";
 if (command === null) {
-  console.error("gate-checks: warning: no usable coverage lane in AGENTS.md § Test lanes; running the parked-test scan only");
+  if (!warned) console.error("gate-checks: warning: no usable coverage lane in AGENTS.md § Test lanes; running the parked-test scan only");
 } else {
   const lane = spawnSync("sh", ["-c", command], { cwd: repoRoot, stdio: "inherit" });
   exit = String(lane.status ?? (lane.signal ? `signal ${lane.signal}` : "error"));
@@ -66,7 +87,8 @@ if (command === null) {
 // The parked-test scan, from the sibling mission-execution skill.
 const scan = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "mission-execution", "scripts", "scan-parked.js");
 let parked = "error";
-const s = spawnSync(process.execPath, [scan, "--json", "--root", repoRoot], { encoding: "utf8" });
+let parkedNote = "";
+const s = spawnSync(process.execPath, [scan, "--json", "--root", repoRoot], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 if (s.status === 0 || s.status === 1) {
   try {
     const unsigned = JSON.parse(s.stdout).unsigned;
@@ -74,6 +96,13 @@ if (s.status === 0 || s.status === 1) {
   } catch {
     // unparseable output stays "error"
   }
+}
+if (parked === "error") {
+  // One line of plain text: it sits after the fixed "Note: scan-parked: " prefix, so it cannot open a heading or a field.
+  const firstLine = String(s.stderr ?? "").split(/\r?\n/).map((l) => l.replace(/[\x00-\x1f\x7f]+/g, " ").trim()).find(Boolean);
+  const why = s.error ? (s.error.code === "ENOBUFS" ? "more than 64 MiB of output" : "could not start") : s.signal ? `signal ${s.signal}` : `exit ${s.status}`;
+  parkedNote = (firstLine ?? why).slice(0, 300);
+  console.error(`gate-checks: scan-parked: ${parkedNote}`);
 }
 
 let green = (command === null || exit === "0") && parked === "0 unsigned";
@@ -93,12 +122,12 @@ const record = [
   command === null ? "Lane: none, no coverage lane in AGENTS.md § Test lanes" : `Lane: coverage \`${command}\``,
   `Exit: ${exit}`,
   `Parked: ${parked}`,
+  ...(parkedNote ? [`Note: scan-parked: ${parkedNote}`] : []),
   ...(moved ? ["Note: the code changed during the run"] : []),
 ].join("\n");
 
-const fields = readEntity(resolved.file, resolved.format);
-const old = fields.notes ?? "";
-fields.notes = old ? `${old}${old.endsWith("\n") ? "\n" : "\n\n"}${record}` : record;
+const fields = readMission();
+fields.notes = appendRecord(fields.notes, record);
 writeFileSync(join(missionDir, "mission.yaml"), dumpEntity("mission", fields), "utf8");
 console.log(record);
 process.exit(green ? 0 : 1);

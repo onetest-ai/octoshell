@@ -2243,6 +2243,73 @@ describe("set-status.js mission done guard", () => {
     expect(statusOf(f.taskFile)).toBe("done");
   });
 
+  it("a mission with no acceptance criteria is refused with exit 3 (C7)", () => {
+    const f = fixture();
+    seed(f.missionFile, "mission", { acceptanceCriteria: [] });
+    const before = readFileSync(f.missionFile);
+    const r = run([f.dir, "M1 - Auth", "done"]);
+    expect(r.status).toBe(3);
+    expect(r.stderr).toContain("the mission has no acceptance criteria");
+    expect(readFileSync(f.missionFile).equals(before)).toBe(true);
+  });
+
+  it("an unreadable mission exits 2, not 1 (M2)", () => {
+    const f = fixture();
+    writeFileSync(f.missionFile, "name: [unclosed\n");
+    const r = run([f.dir, "M1 - Auth", "done"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr.trim()).toMatch(/^set-status: cannot read .*mission\.yaml: [^\n]+$/);
+  });
+
+  it("a broken sibling mission is the file named (M2)", () => {
+    const f = fixture();
+    const sibDir = join(dirname(f.missionDir), "aa-broken");
+    cpSync(f.missionDir, sibDir, { recursive: true });
+    const sibFile = join(sibDir, "mission.yaml");
+    writeFileSync(sibFile, "name: [unclosed\n");
+    const r = run([f.dir, "M1 - Auth", "done"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr.trim()).toMatch(new RegExp(`^set-status: cannot read ${sibFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: [^\\n]+$`));
+    expect(r.stderr).not.toContain(f.missionFile);
+  });
+
+  describe("a pending pack reconcile (H6)", () => {
+    const NOTE = "Note: the gate skill is pending a pack reconcile: run the octobots-doctor skill first";
+    it("is named in a done refusal when the gate skills await one", () => {
+      const f = fixture();
+      writePending(projectDir, "valid");
+      const r = run([f.dir, "M1 - Auth", "done"]);
+      expect(r.status).toBe(3);
+      expect(r.stderr).toContain(NOTE);
+    });
+    it("is not named when pending.json lists only other skills", () => {
+      const f = fixture();
+      const file = join(projectDir, ".octobots", "pack-updates", "pending.json");
+      mkdirSync(dirname(file), { recursive: true });
+      const rec = JSON.parse(PENDING_CASES.find((c) => c.name === "valid")!.text) as { skills: { skill: string; dir: string }[] };
+      rec.skills = [{ ...rec.skills[0]!, skill: "knowledge-explorer", dir: ".octobots/pack-updates/v57/knowledge-explorer" }];
+      writeFileSync(file, JSON.stringify(rec));
+      const r = run([f.dir, "M1 - Auth", "done"]);
+      expect(r.status).toBe(3);
+      expect(r.stderr).not.toContain("pending a pack reconcile");
+    });
+    it("a malformed pending.json changes nothing", () => {
+      const f = fixture();
+      writePending(projectDir, "malformed");
+      const r = run([f.dir, "M1 - Auth", "done"]);
+      expect(r.status).toBe(3);
+      expect(r.stderr).toContain("set-status: refusing to mark");
+      expect(r.stderr).not.toContain("pending a pack reconcile");
+    });
+    it("an unreadable pending.json (a directory) changes nothing", () => {
+      const f = fixture();
+      mkdirSync(join(projectDir, ".octobots", "pack-updates", "pending.json"), { recursive: true });
+      const r = run([f.dir, "M1 - Auth", "done"]);
+      expect(r.status).toBe(3);
+      expect(r.stderr).not.toContain("pending a pack reconcile");
+    });
+  });
+
   it("next lines name the workspace's installed scripts", () => {
     const f = fixture();
     const installed = join(projectDir, ".claude", "skills", "mission-planner", "scripts");
@@ -2310,6 +2377,32 @@ describe("at-rest warning: a done mission with no green Completion gate record",
     expect(w).toHaveLength(1);
     expect(w[0]!.msg).toContain(name);
     expect((w[0] as { fix?: string }).fix).toBe("run the mission-completion-gate skill, or record why with set-status.js --force");
+  });
+
+  it("doctor names the mission's path and reads mission.md missions (M1)", () => {
+    doneMission("");
+    const c2 = createCampaign(boardRoot, { name: "Legacy" });
+    const m2 = createMission(boardRoot, c2.id, { title: "M2 - Old", acceptanceCriteria: "- [ ] x" });
+    const dir2 = join(boardRoot, m2.folderPath);
+    rmSync(join(dir2, "mission.yaml"), { force: true });
+    writeFileSync(join(dir2, "mission.md"), "# M2 - Old\n\n## Status\n\ndone\n\n## Acceptance Criteria\n\n- [ ] x\n");
+    const msgs = doctorFindings().filter((f) => f.area === "board" && /Completion gate/.test(f.msg)).map((f) => f.msg);
+    expect(msgs).toHaveLength(2);
+    for (const m of msgs) expect(m).toMatch(/^campaigns\/[^/]+\/missions\/[^/]+: mission "/);
+    expect(msgs.some((m) => m.includes('mission "M2 - Old"'))).toBe(true);
+  });
+
+  it("an unreadable mission.yaml does not hide the findings for the other missions", () => {
+    doneMission("");
+    const c2 = createCampaign(boardRoot, { name: "Other" });
+    const m2 = createMission(boardRoot, c2.id, { title: "M2 - Broken", acceptanceCriteria: "- [ ] x" });
+    writeFileSync(join(boardRoot, m2.folderPath, "mission.yaml"), "name: [unclosed\n  : :\n");
+    expect(gateWarn(doctorFindings())).toHaveLength(1);
+  });
+
+  it("doctor does not warn for a legacy green heading variant", () => {
+    doneMission("## Mission completion gate (2026-10-27) \u2014 GREEN\nall good");
+    expect(gateWarn(doctorFindings())).toHaveLength(0);
   });
 
   it("doctor.js has no such finding with a green record, and skips an unreadable mission.yaml", () => {

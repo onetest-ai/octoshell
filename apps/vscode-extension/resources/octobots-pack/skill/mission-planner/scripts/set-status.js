@@ -3,8 +3,9 @@ import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { dumpEntity, mapBoardStatus, readEntity, resolveEntityFile, resolveStatusTarget } from "./entity-io.mjs";
-import { atRestWarning, doneProblems, HEADINGS } from "./completion-guard.mjs";
+import { appendRecord, atRestWarning, doneProblems, HEADINGS } from "./completion-guard.mjs";
 import { planReviewStatus } from "./plan-review.mjs";
+import { readPending, workspaceRootOf } from "./pending-io.mjs";
 import { worklogFile, worklogProjectDir } from "./worklog-path.mjs";
 
 // Set an entity's status in its OWN `<kind>.yaml` — status is a field in the child's file, never a
@@ -26,6 +27,9 @@ import { worklogFile, worklogProjectDir } from "./worklog-path.mjs";
 // overrides and records `## Completion gate overridden (<ISO>)` with the failed checks. A mission that
 // is already done is left alone (with a warning on stderr when no green record exists); with --force
 // and no green record, the override is recorded in its notes and the status stays done. No other move is gated.
+// Exit codes: 1 = no such entity, 2 = usage, an entity file that cannot be read, or done checks that
+// cannot run (--force does not skip these), 3 = refused. A done refusal adds a note when pending.json
+// lists a gate skill for reconcile.
 const rawArgs = process.argv.slice(2);
 let forceReason = null;
 const positional = [];
@@ -61,14 +65,28 @@ if (!mapped) {
 }
 if (!existsSync(arg)) { console.error(`set-status: path not found: ${arg}`); process.exit(2); }
 
-const match = resolveStatusTarget(arg, title);
+// Matching by title reads every candidate's file, so one that does not parse stops the search.
+// Exit 1 means "no such entity"; a file we cannot read is a usage-level failure, exit 2.
+let match;
+try {
+  match = resolveStatusTarget(arg, title);
+} catch (e) {
+  console.error(`set-status: cannot read ${e?.file ? e.file : `an entity file under ${arg}`}: ${String(e?.message ?? e).split("\n")[0]}`);
+  process.exit(2);
+}
 if (!match) {
   console.error(`set-status: no entity named "${title}" found under ${arg} (self, missions/, tasks/, or bugs/)`);
   process.exit(1);
 }
 
 const resolved = resolveEntityFile(match.dir, [match.kind]);
-const fields = readEntity(resolved.file, resolved.format);
+let fields;
+try {
+  fields = readEntity(resolved.file, resolved.format);
+} catch (e) {
+  console.error(`set-status: cannot read ${resolved.file}: ${String(e?.message ?? e).split("\n")[0]}`);
+  process.exit(2);
+}
 // The before-state as the board shows it (BoardModel's resolveStatus): a hand-written `awaiting approval`
 // or `Done` is the canonical `awaitingApproval` / `done`, so `Done` -> done is no transition, and the
 // printed `from` never contains a space the hooks' parser would have to guess around.
@@ -84,8 +102,7 @@ if (from === mapped) {
       // why, as the at-rest warning asks. The status stays done; only the notes change.
       const at = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
       const note = `## ${HEADINGS.override} (${at})\n${forceReason}\nFailed: at rest: no green Completion gate record`;
-      const old = fields.notes ?? "";
-      fields.notes = old ? `${old}${old.endsWith("\n") ? "\n" : "\n\n"}${note}` : note;
+      fields.notes = appendRecord(fields.notes, note);
       writeFileSync(join(match.dir, `${match.kind}.yaml`), dumpEntity(match.kind, fields), "utf8");
       console.log(`completion gate override recorded in the notes of "${title}" (status unchanged)`);
     } else if (warning) {
@@ -118,20 +135,26 @@ if (match.kind === "mission" && mapped === "executing") {
   } else {
     const day = new Date().toISOString().slice(0, 10);
     const note = `## Plan review overridden (${day})\n${forceReason}`;
-    const old = fields.notes ?? "";
-    fields.notes = old ? `${old}${old.endsWith("\n") ? "\n" : "\n\n"}${note}` : note;
+    fields.notes = appendRecord(fields.notes, note);
     console.log(`plan review overridden with --force; recorded in the notes of "${title}"`);
   }
 }
 if (match.kind === "mission" && mapped === "done") {
-  const problems = doneProblems({ missionDir: match.dir, fields });
+  // Checks that cannot run at all are neither "no such entity" (an uncaught throw exits 1) nor a refusal
+  // that --force may override: exit 2, whatever the flags.
+  let problems;
+  try {
+    problems = doneProblems({ missionDir: match.dir, fields });
+  } catch (e) {
+    console.error(`set-status: cannot check ${match.dir}: ${String(e?.message ?? e).split("\n")[0]}`);
+    process.exit(2);
+  }
   if (problems.length) {
     if (forceReason === null) refuseDone(problems);
     const at = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
     const failed = problems.map((p) => `Failed: ${p.check}: ${p.message}`).join("\n");
     const note = `## ${HEADINGS.override} (${at})\n${forceReason}\n${failed}`;
-    const old = fields.notes ?? "";
-    fields.notes = old ? `${old}${old.endsWith("\n") ? "\n" : "\n\n"}${note}` : note;
+    fields.notes = appendRecord(fields.notes, note);
     console.log(`completion guard overridden with --force; recorded in the notes of "${title}"`);
   }
 }
@@ -213,7 +236,20 @@ function refuseDone(problems) {
   for (const p of problems) lines.push(`  ${p.check}: ${p.message}`);
   const nexts = [...new Set(problems.map((p) => p.next).filter(Boolean))];
   if (nexts.length) lines.push("Next:", ...nexts.map((n) => `  ${n}`));
+  if (gateSkillPendingReconcile()) lines.push("Note: the gate skill is pending a pack reconcile: run the octobots-doctor skill first");
   lines.push("To override: --force=<reason> (recorded in the mission notes)");
   console.error(lines.join("\n"));
   process.exit(3);
+}
+
+/** True when pending.json lists a gate-related skill for reconcile. Any unreadable state counts as no. */
+function gateSkillPendingReconcile() {
+  try {
+    const root = workspaceRootOf(match.dir);
+    if (!root) return false;
+    const pending = readPending(root);
+    return pending.state === "ok" && pending.record.skills.some((s) => ["mission-planner", "mission-execution", "mission-completion-gate"].includes(s.skill));
+  } catch {
+    return false;
+  }
 }
