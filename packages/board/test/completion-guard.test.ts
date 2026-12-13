@@ -656,7 +656,10 @@ describe("atRestWarning", () => {
     ["not fully green", true],
     ["RED, NOT GREEN", true],
     ["was RED, now GREEN", false],
+    ["not yet fully green", true],
     ["GREEN (2 nits not fixed)", false],
+    ["GREEN, was not yet green on the first run", false],
+    ["GREEN (2 nits, not blocking green)", false],
   ])("legacy heading: Completion gate — %s warns: %s (N8)", (tail, warns) => {
     expect(guard.atRestWarning({ name: "M1", status: "done", notes: `## Completion gate — ${tail}` }) !== null).toBe(warns);
   });

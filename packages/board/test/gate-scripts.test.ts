@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, realpathSync, cpSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, realpathSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -232,7 +232,7 @@ describe("gate-checks.mjs", () => {
 
   it("warns and skips the lane when AGENTS.md declares no lanes", () => {
     const repo = initRepo();
-    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n\nRun the tests. The test lanes are fine; coverage: 80%.\n");
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n\nRun the tests. The test lanes are fine; coverage: 80%.\n\n## Test lanes we dropped\n\nNone.\n");
     const dir = makeMission(repo, 1);
     commitAll(repo);
     const r = run("gate-checks.mjs", [dir]);
@@ -253,8 +253,17 @@ describe("gate-checks.mjs", () => {
     ["a fenced example first (N4d)", "## Test lanes\n\n```\ncoverage: <cmd>\n```\n\n- fast: true\n- coverage: false\n", /holds the placeholder <cmd>/],
     ["a fence above that never closes (N4b)", `1. Run:\n   \`\`\`sh\n   npm ci\n    \`\`\`\n\n${T}false\n`, /inside a code block/],
     ["~~~note~~~ above (N4c)", `~~~note~~~\n\n${T}false\n`, /inside a code block/],
-    ["an h3 heading", `#${T}false\n`, /not a `## Test lanes` heading/],
-    ["a heading with a colon", "## Test lanes:\n- coverage: false\n", /not a `## Test lanes` heading/],
+    ["an h3 heading", `#${T}false\n`, /not a plain `## Test lanes` heading/],
+    ["a heading with a colon", "## Test lanes:\n- coverage: false\n", /not a plain `## Test lanes` heading/],
+    ["two spaces in the heading", "## Test  lanes\n- coverage: false\n", /not a plain/],
+    ["a non-breaking space in the heading", "## Test\u00a0lanes\n- coverage: false\n", /not a plain/],
+    ["a byte-order mark before the heading", "\uFEFF## Test lanes\n- coverage: false\n", /byte-order mark/],
+    ["more words in the heading", "## Test lanes (CI)\n- coverage: false\n", /not a plain/],
+    ["a numbered heading", "## 5. Test lanes\n- coverage: false\n", /not a plain/],
+    ["a bold heading", "## **Test lanes**\n- coverage: false\n", /not a plain/],
+    ["a quoted heading", "> ## Test lanes\n> - coverage: false\n", /not a plain/],
+    ["no space after the marks", "##Test lanes\n- coverage: false\n", /not a plain/],
+    ["an underlined heading", "Test lanes\n----------\n- coverage: false\n", /not a plain/],
   ])("is red when the lane is declared but cannot run: %s", (_n, agents, why) => {
     const repo = initRepo();
     writeFileSync(join(repo, "AGENTS.md"), `# Agents\n\n${agents}`);
@@ -265,7 +274,7 @@ describe("gate-checks.mjs", () => {
     expect(r.err).toMatch(why);
     const rec = record(dir);
     expect(rec?.fields.verdict).toBe("red");
-    expect(rec?.fields.lane).toMatch(/^declared, not runnable: /);
+    expect(rec?.fields.lane).toMatch(/^not runnable: /);
     expect(rec?.lines).toContain("Exit: skipped");
     expect(rec?.lines).toContain("Parked: 0 unsigned");
   });
@@ -404,17 +413,50 @@ describe("gate-checks.mjs", () => {
     expect(readFileSync(file).equals(Buffer.from("name: [unclosed\n"))).toBe(true);
   });
 
-  it("a FIFO AGENTS.md is not read: warns and skips the lane (H5)", () => {
+  it("a FIFO AGENTS.md is not read, and the record is red (H5)", () => {
     const repo = initRepo();
     execFileSync("mkfifo", [join(repo, "AGENTS.md")]);
     const dir = makeMission(repo, 1);
     git(repo, "add", ".octobots");
     git(repo, "commit", "-q", "-m", "m");
     const r = spawnSync("node", [join(SCRIPTS, "gate-checks.mjs"), dir], { encoding: "utf8", timeout: 8000 });
-    expect(r.status).toBe(0);
-    expect(r.stderr).toMatch(/AGENTS\.md is not a readable regular file of at most 1 MiB/);
-    expect(notesOf(dir)).toMatch(/Exit: skipped/);
+    expect(r.status).toBe(1);
+    expect(notesOf(dir)).toMatch(/Verdict: red\n[^\n]+\nLane: not runnable: AGENTS\.md is not a readable regular file of at most 1 MiB\nExit: skipped/);
   }, 10000);
+
+  it.each([
+    ["larger than 1 MiB", (f: string) => writeFileSync(f, `## Test lanes\n- fast: true\n- coverage: false\n\n${"x".repeat(1024 * 1024)}`)],
+    ["a broken link", (f: string) => symlinkSync("nowhere.md", f)],
+  ])("is red when AGENTS.md is %s", (_n, make) => {
+    const repo = initRepo();
+    make(join(repo, "AGENTS.md"));
+    const dir = makeMission(repo, 1);
+    commitAll(repo);
+    expect(run("gate-checks.mjs", [dir]).code).toBe(1);
+    expect(record(dir)?.fields.lane).toMatch(/^not runnable: AGENTS\.md is not a readable/);
+  });
+
+  describe("a workspace in a subfolder of the repository", () => {
+    function sub(app: string | null, root: string | null): string {
+      const repo = initRepo();
+      mkdirSync(join(repo, "app"));
+      if (app !== null) writeFileSync(join(repo, "app", "AGENTS.md"), app);
+      if (root !== null) writeFileSync(join(repo, "AGENTS.md"), root);
+      const dir = makeMission(join(repo, "app"), 1);
+      commitAll(repo);
+      return dir;
+    }
+    it("runs the lane of the AGENTS.md beside the board, in its folder, not the root's", () => {
+      const dir = sub("## Test lanes\n- coverage: test -d .octobots\n", "## Test lanes\n- coverage: false\n");
+      expect(run("gate-checks.mjs", [dir]).code).toBe(0);
+      expect(record(dir)?.lines).toContain("Lane: coverage `test -d .octobots`");
+    });
+    it("falls back to the repo root's when the one beside the board declares no lanes", () => {
+      const dir = sub("# App\n", "## Test lanes\n- coverage: false\n");
+      expect(run("gate-checks.mjs", [dir]).code).toBe(1);
+      expect(record(dir)?.lines).toContain("Lane: coverage `false`");
+    });
+  });
 
   it("keeps scan-parked's reason when Parked is error (M3)", () => {
     const { dir } = setup("- coverage: `true`");

@@ -196,7 +196,7 @@ let setStatusText = null;
 try { setStatusText = readFileSync(join(ROOT, ".claude", "skills", "mission-planner", "scripts", "set-status.js"), "utf8"); } catch { /* absent */ }
 const unguarded = setStatusText !== null && !/^import\b[^;]*\bdoneProblems\b[^;]*completion-guard\.mjs/m.test(setStatusText);
 for (const r of retiredFound) {
-  if (unguarded) warn("hooks", `${r} is kept because this workspace's set-status.js has no done guard: a mission can be marked done with no checks`, "reconcile set-status.js (octobots-doctor skill), then reinstall the pack");
+  if (unguarded && existsSync(join(ROOT, ...r.split(" ").at(-1).split("/")))) warn("hooks", `${r} is kept because this workspace's set-status.js has no done guard: a mission can be marked done with no checks`, "reconcile set-status.js (octobots-doctor skill), then reinstall the pack");
   else warn("hooks", `${r} is a retired hook, registered but no longer shipped`, "reinstall the pack");
 }
 

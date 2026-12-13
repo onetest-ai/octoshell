@@ -456,11 +456,50 @@ describe("installPack: retired files", () => {
       expect(packStatus(ws, PACK, store).upToDateExceptLocal).toBe(true);
     });
 
-    it("the kept hook still runs beside the new status-flip.mjs", () => {
+    it.each(olderBodies(GATE).map((body, i) => [i, body] as const))("shipped hook body %i, once kept, runs beside the new status-flip.mjs", (_i, body) => {
       const ws = older(localOld);
+      writeFileSync(live(ws, GATE), body);
       installPack(PACK_SRC, ws, { store });
       const r = spawnSync(process.execPath, [live(ws, GATE)], { input: "{}", encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: ws } });
       expect([r.status, r.stderr]).toEqual([0, ""]);
+    });
+
+    it("overwrite removes a changed hook even when set-status.js cannot be replaced, and does not ask again", () => {
+      const ws = older(null);
+      writeFileSync(live(ws, GATE), "// my gate\n");
+      rmSync(live(ws, SET_STATUS));
+      writeFileSync(join(ws, "mine.js"), localOld);
+      symlinkSync(join(ws, "mine.js"), live(ws, SET_STATUS));
+      installPack(PACK_SRC, ws, { store, localChanges: "overwrite" });
+      expect(existsSync(live(ws, GATE))).toBe(false);
+      expect(gateEntries(ws)).toEqual([]);
+      expect(packStatus(ws, PACK, store).deviations).toEqual([]);
+    });
+
+    it("keeps only the reminder of an entry that also runs another of our hooks", () => {
+      const ws = older(localOld);
+      const s = JSON.parse(read(settings(ws)));
+      s.hooks.PostToolUse[1].hooks.push({ type: "command", command: 'node ".octobots/hooks/work-log.mjs"' });
+      writeFileSync(settings(ws), JSON.stringify(s));
+      installPack(PACK_SRC, ws, { store });
+      expect(read(settings(ws)).split("work-log.mjs")).toHaveLength(2);
+      expect(gateEntries(ws)).toHaveLength(1);
+    });
+
+    it("a kept entry whose file is gone is reported, and the next install drops it", () => {
+      const ws = older(localOld);
+      installPack(PACK_SRC, ws, { store });
+      rmSync(live(ws, GATE));
+      expect(packStatus(ws, PACK, store).upToDateExceptLocal).toBe(false);
+      installPack(PACK_SRC, ws, { store });
+      expect(gateEntries(ws)).toEqual([]);
+    });
+
+    it("malformed settings.json stops the install before it deletes anything", () => {
+      const ws = older(localOld);
+      writeFileSync(settings(ws), "{ nope");
+      expect(() => installPack(PACK_SRC, ws, { store })).toThrow();
+      expect(existsSync(live(ws, GATE))).toBe(true);
     });
 
     it.each([

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, mkdirSync, copyFileSync, statSync, rmSync, rmdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, mkdirSync, copyFileSync, statSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installPrimer, registerClaudeHook, unregisterClaudeHook, claudeHookStatus, claudeHooksRegistered, hasDoneGuard, missionGateRegistered } from "./octobots-hooks.js";
 import { installTokenomics, pricesKept, tokenomicsStatus, type PricesKept } from "./octobots-tokenomics.js";
@@ -368,10 +368,15 @@ export function installPack(srcRoot: string, repoRoot: string, opts: InstallOpti
   // The mission-gate reminder goes only when set-status.js holds the done guard that replaced it: a
   // workspace keeping its own set-status.js would otherwise have neither until it is reconciled.
   const writesSetStatus = !report.newer.includes("mission-planner") && !keptPackPaths.has("skill/mission-planner/scripts/set-status.js");
-  const keepMissionGate = opts.hooks !== false && !writesSetStatus && !hasDoneGuard(repoRoot) && missionGateRegistered(repoRoot);
-  if (keepMissionGate) keptPackPaths.add("hooks/mission-gate.mjs");
+  const gatePath = "hooks/mission-gate.mjs";
+  const keepMissionGate = opts.hooks !== false && !writesSetStatus && !replaced.has(packFileEntryName(gatePath)) && !hasDoneGuard(repoRoot) && missionGateRegistered(repoRoot);
+  // An older shipped body can import what this pack's status-flip.mjs no longer exports: use the last one.
+  const lastGate = Object.keys(store.versions).map(Number).sort((a, b) => b - a).map((v) => store.versions[String(v)]?.[gatePath]?.at(-1)).find((h) => h !== undefined);
+  const refreshGate = keepMissionGate && !keptPackPaths.has(gatePath) && lastGate !== undefined ? store.bodies[lastGate] : undefined;
+  if (keepMissionGate) keptPackPaths.add(gatePath);
 
   let written = 0;
+  if (refreshGate !== undefined) { writeFileSync(join(repoRoot, ...packFileRel(gatePath).split("/")), refreshGate); written++; }
   const keptFiles: string[] = [];
   const left = new Set([...deviated, ...report.newer]); // a retired skill left whole: changed, or newer than the pack
   for (const name of RETIRED_SKILLS) {

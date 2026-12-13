@@ -197,6 +197,9 @@ describe("doctor", () => {
     mkdirSync(dirname(setStatus), { recursive: true });
     writeFileSync(join(repo, ".claude", "settings.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: ".octobots/hooks/mission-gate.mjs" }] }] } }));
     writeFileSync(setStatus, "// local\n");
+    expect(gate()[0].fix).toBe("reinstall the pack"); // registered, but the hook file is gone
+    mkdirSync(join(repo, ".octobots", "hooks"), { recursive: true });
+    writeFileSync(join(repo, ".octobots", "hooks", "mission-gate.mjs"), "");
     expect(gate()).toHaveLength(1);
     expect(gate()[0].msg).toContain("no done guard");
     expect(gate()[0].fix).toContain("reconcile set-status.js");

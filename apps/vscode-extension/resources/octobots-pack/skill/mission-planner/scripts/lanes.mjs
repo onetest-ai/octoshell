@@ -61,8 +61,20 @@ export function parseTestLanes(text) {
   return result;
 }
 
-// A line meant as the section's heading: any level, indented, or with a colon after it.
-const HEADING_LIKE = /^[ \t]*#{1,6}[ \t]+Test lanes[ \t]*:?[ \t#]*$/i;
+// A line meant as the section's heading: any level, indented, quoted, numbered or bold, with odd blanks
+// (`\s` covers a byte-order mark and a non-breaking space). Group 1 is the text after it.
+const HEADING_LIKE = /^[\s>]*#{1,6}[\s*_]*(?:\d+[.)]?)*[\s*_]*Test\s+lanes\b(.*)$/i;
+const UNDERLINED = /^\s*Test\s+lanes\s*:?\s*$/i;
+
+/** The first line meant as the heading, or null. One with more words counts only beside a coverage declaration. */
+function headingLike(lines) {
+  const declares = lines.some((l) => DECLARATION.exec(l)?.[1].toLowerCase() === "coverage");
+  return lines.find((l, i) => {
+    const m = HEADING_LIKE.exec(l);
+    if (m) return declares || /^[\s:*_#]*$/.test(m[1]);
+    return UNDERLINED.test(l) && /^\s*(?:=+|-+)\s*$/.test(lines[i + 1] ?? "");
+  }) ?? null;
+}
 const PLACEHOLDER = /<[A-Za-z][\w-]*>/;
 
 /**
@@ -76,16 +88,17 @@ export function coverageLane(text) {
   const lanes = parseTestLanes(text);
   const placeholder = PLACEHOLDER.exec(lanes.coverage ?? "")?.[0];
   if (placeholder) {
-    return { command: null, problem: `the coverage command holds the placeholder ${placeholder}; write the real command (for a shell redirection, put a space after "<")` };
+    return { command: null, problem: `the coverage command holds the placeholder ${placeholder}; write the real command, or if it is part of the command, put the command in a script or make target` };
   }
   if (lanes.coverage !== null) return { command: lanes.coverage, problem: null };
   if (lanes.section) return { command: null, problem: "the section has no `coverage: <command>` line" };
-  const heads = String(text ?? "").split(/\r?\n/).filter((l) => HEADING_LIKE.test(l));
-  if (!heads.length) return { command: null, problem: null };
+  const lines = String(text ?? "").split(/\r?\n/);
+  const head = headingLike(lines);
+  if (head === null) return { command: null, problem: null };
   return {
     command: null,
-    problem: heads.some((l) => HEADING.test(l))
+    problem: lines.some((l) => HEADING.test(l))
       ? "its heading is inside a code block; check that every code block above it is closed"
-      : `"${heads[0].trim()}" is not a \`## Test lanes\` heading; write it at level 2, not indented, with no colon`,
+      : `"${head.trim()}" is not a plain \`## Test lanes\` heading; write exactly that on a line of its own, with ordinary spaces and no byte-order mark before it`,
   };
 }

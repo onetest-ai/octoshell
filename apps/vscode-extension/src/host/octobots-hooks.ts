@@ -113,8 +113,8 @@ const OUR_SCRIPTS: readonly string[] = OCTOBOTS_HOOK_SPECS.map((spec) => spec.sc
  */
 const RETIRED_HOOK_SCRIPTS: readonly string[] = [".octobots/hooks/mission-gate.mjs"];
 
-const runsRetired = (entry: HookEntry): boolean =>
-  (entry.hooks ?? []).some((h) => RETIRED_HOOK_SCRIPTS.some((s) => (h.command ?? "").includes(s)));
+const isRetired = (h: { command?: string }): boolean => RETIRED_HOOK_SCRIPTS.some((s) => (h.command ?? "").includes(s));
+const runsRetired = (entry: HookEntry): boolean => (entry.hooks ?? []).some(isRetired);
 
 /**
  * True when the workspace's set-status.js holds the mission done guard, which replaced the mission-gate
@@ -126,13 +126,11 @@ export function hasDoneGuard(repoRoot: string): boolean {
   try { return /^import\b[^;]*\bdoneProblems\b[^;]*completion-guard\.mjs/m.test(readRegularText(file)); } catch { return false; }
 }
 
-/** True when the retired mission-gate reminder is on disk and registered, so an install could keep it. */
+/** True when the retired mission-gate reminder is on disk and registered, so an install could keep it. Throws on malformed settings. */
 export function missionGateRegistered(repoRoot: string): boolean {
   if (!RETIRED_HOOK_SCRIPTS.every((s) => existsSync(join(repoRoot, ...s.split("/"))))) return false;
-  try {
-    const hooks = (readJson(join(repoRoot, ".claude", "settings.json")).hooks ?? {}) as Record<string, HookEntry[]>;
-    return (hooks.PostToolUse ?? []).some(runsRetired);
-  } catch { return false; }
+  const hooks = (readJson(join(repoRoot, ".claude", "settings.json")).hooks ?? {}) as Record<string, HookEntry[]>;
+  return (hooks.PostToolUse ?? []).some(runsRetired);
 }
 
 /** True when this entry is one of ours — by marker, or by the script its command runs. */
@@ -154,7 +152,7 @@ export function registerClaudeHook(repoRoot: string, version: number, keepMissio
     const arr = (hooks[event] ?? []).filter((e) => !isOurs(e)); // drop our prior entries, marked or not
     arr.push(...claudeEntries(event, version));
     const gate = keepMissionGate && event === "PostToolUse" ? (hooks[event] ?? []).find(runsRetired) : undefined;
-    if (gate) arr.push({ ...gate, _octobots: version });
+    if (gate) arr.push({ ...gate, hooks: gate.hooks.filter(isRetired), _octobots: version });
     hooks[event] = arr;
   }
   dropOursFrom(hooks, RETIRED_CLAUDE_EVENTS);
@@ -203,7 +201,7 @@ export function claudeHookStatus(repoRoot: string, version: number): { present: 
   // than reporting a partial install as healthy.
   const present = mine.every((entries) => entries.length > 0);
   const leftover = RETIRED_CLAUDE_EVENTS.some((event) => ours(event).length > 0) ||
-    (mine.flat().some(runsRetired) && hasDoneGuard(repoRoot));
+    (mine.flat().some(runsRetired) && (hasDoneGuard(repoRoot) || !missionGateRegistered(repoRoot)));
   const scriptsMatch = CLAUDE_EVENTS.every((event) => claudeEntries(event, version).every((expected) =>
     (hooks[event] ?? []).some((entry) => entry.matcher === expected.matcher &&
       expected.hooks.every((h) => entry.hooks.some((actual) => actual.command === h.command)))));

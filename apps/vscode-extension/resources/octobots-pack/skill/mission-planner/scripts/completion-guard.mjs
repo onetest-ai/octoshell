@@ -23,7 +23,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 const LEGACY_HEAD_RE = /^##\s+(?:Mission[- ])?completion gate\b/i;
 const LEGACY_GREEN_RE = /^##\s+(?:Mission[- ])?completion gate\b.*\bGREEN\b/i;
-const NOT_GREEN_RE = /overridden|GREEN\?|\bnot\s+(?:\w+\s+)?green\b/i;
+// `not green` anywhere, or the first "green" negated ("RED (not yet green)"); "GREEN, was not yet green" is green.
+const NOT_GREEN_RE = /overridden|GREEN\?|not green|^(?:(?!\bgreen\b).)*\bnot\s+(?:\w+\s+){1,2}green\b/i;
 const headRe = (heading) => new RegExp(`^## ${escapeRe(heading)} \\((\\d{4}-\\d{2}-\\d{2}T[\\d:]+Z)\\)[ \\t]*$`);
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

@@ -312,6 +312,11 @@ judgment, and never write a record into the notes by hand.
 is to reinstall the pack (the *Octobots: Install Octobots Pack* command), which removes the retired
 registration. Do not edit `.claude/settings.json` by hand.
 
+It warns `<event> <hook script> is kept because this workspace's set-status.js has no done guard` while
+the workspace's own `set-status.js` is older than the guard: until then a mission can be marked done
+with no checks. Reconcile `set-status.js` first (§2), keeping the pack's done guard in the merged file,
+then ask the user to reinstall the pack, which removes the hook.
+
 ## 12. Your reply
 
 End your reply with this block, filled in:
