@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { dumpEntity, loadEntity, mapBoardStatus, childDirs } from "./entity-io.mjs";
+import { dumpEntity, loadEntity, mapBoardStatus, childDirs, parseChecklist } from "./entity-io.mjs";
 
 // One-time, idempotent md→yaml entity migration for CLI-first boards (the app runs the same sweep on
 // activation). For every entity folder that still has a legacy `<kind>.md` and no `<kind>.yaml`, parse
@@ -33,14 +33,6 @@ function mdSection(text, label) {
 function heading(text) {
   const h = /^#\s+(.+?)\s*$/m.exec(text);
   return h ? h[1].trim() : "";
-}
-function parseCriteria(body) {
-  const out = [];
-  for (const line of body.split("\n")) {
-    const m = line.match(/^\s*-\s*\[([ xX])\]\s*(.*)$/);
-    if (m) out.push({ text: (m[2] ?? "").trim(), done: (m[1] ?? " ").toLowerCase() === "x" });
-  }
-  return out;
 }
 function parseDocuments(body) {
   const out = [];
@@ -170,7 +162,7 @@ function migrateOne(folder, kind, markers) {
   const fields = {
     name,
     description: mdSection(md, "Description"),
-    acceptanceCriteria: parseCriteria(mdSection(md, "Acceptance Criteria")),
+    acceptanceCriteria: parseChecklist(mdSection(md, "Acceptance Criteria")),
     documents: parseDocuments(mdSection(md, "Documents")),
     status: kind === "campaign" ? ownStatus : marker?.status,
     role: marker?.role,

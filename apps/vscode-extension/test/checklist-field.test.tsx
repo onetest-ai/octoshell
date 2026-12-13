@@ -85,4 +85,13 @@ describe("ChecklistField stale-save guard", () => {
     fireEvent.blur(ta);
     expect(saved).toEqual(["- [ ] mine"]);
   });
+
+  it("a criterion of several lines stays one item, and ticking it keeps every line", () => {
+    const saved: string[] = [];
+    render(<ChecklistField label="C" value={"- [ ] first\n  second\n- [ ] b"} onSave={(v) => saved.push(v)} />);
+    const areas = screen.getAllByPlaceholderText(/acceptance criterion/i) as HTMLTextAreaElement[];
+    expect(areas.map((a) => a.value)).toEqual(["first\nsecond", "b"]);
+    fireEvent.click(screen.getAllByRole("checkbox")[0]!);
+    expect(saved).toEqual(["- [x] first\n  second\n- [ ] b"]);
+  });
 });

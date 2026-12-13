@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rename
 import { join, dirname, basename } from "node:path";
 import { planReviewStatus, type PlanReviewCandidate } from "./plan-review.js";
 import { parseManagedBlock, mapBoardStatus, boardLineEntityName, parseDocumentLinks, type EntityKind, type ManagedFields } from "./managed-block.js";
+import { parseChecklist, renderChecklist } from "./checklist.js";
 import { slugify, uniqueSlug } from "./slug.js";
 import { type BugParent, type BugSeverity } from "./types.js";
 import { dumpEntity, loadEntity, type EntityFields, type AcceptanceCriterion, type DocumentLink } from "./entity-schema.js";
@@ -29,12 +30,27 @@ type YamlKind = "campaign" | "mission" | "task" | "bug";
  * than as written.
  */
 export function parseCriteriaString(s: string): AcceptanceCriterion[] {
-  const out: AcceptanceCriterion[] = [];
-  for (const line of (s ?? "").split("\n")) {
-    const m = line.match(/^\s*-\s*\[([ xX])\]\s*(.*)$/);
-    if (m) out.push({ text: (m[2] ?? "").trim(), done: (m[1] ?? " ").toLowerCase() === "x" });
-  }
-  return out;
+  return parseChecklist(s).map((c) => ({ ...c }));
+}
+
+/**
+ * `next` (criteria back from the checklist string, which holds only text and tick) with what the string
+ * cannot hold taken from `old`: the item's other keys (evidence, a waiver) and its exact text. An item is
+ * matched by its text; one whose text was edited, by its place in a list of the same length.
+ */
+function keepAnnotations(old: AcceptanceCriterion[], next: AcceptanceCriterion[]): AcceptanceCriterion[] {
+  const asSent = parseChecklist(renderChecklist(old)).map((c) => c.text);
+  const free = new Set(old.keys());
+  const same = next.map((c, i) => {
+    const at = free.has(i) && asSent[i] === c.text ? i : [...free].find((k) => asSent[k] === c.text);
+    if (at !== undefined) free.delete(at);
+    return at;
+  });
+  return next.map((c, i) => {
+    const at = same[i];
+    if (at !== undefined) return { ...old[at]!, done: c.done };
+    return old.length === next.length && free.has(i) ? { ...old[i]!, text: c.text, done: c.done } : c;
+  });
 }
 
 /** Field inputs for writing an entity; acceptance criteria are given in the checklist string form. */
@@ -289,7 +305,7 @@ export function updateBrief(root: string, kind: EntityKind, id: string, patch: P
   return patchEntity(root, kind, id, (f) => {
     if (patch.name !== undefined) f.name = patch.name;
     if (patch.description !== undefined) f.description = patch.description;
-    if (patch.acceptanceCriteria !== undefined) f.acceptanceCriteria = parseCriteriaString(patch.acceptanceCriteria);
+    if (patch.acceptanceCriteria !== undefined) f.acceptanceCriteria = keepAnnotations(f.acceptanceCriteria, parseCriteriaString(patch.acceptanceCriteria));
     if (patch.status !== undefined) f.status = patch.status;
     if (patch.target !== undefined) f.target = patch.target;
     if (patch.severity !== undefined) f.severity = patch.severity;

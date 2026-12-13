@@ -9,6 +9,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { parseManagedBlock, mapBoardStatus, boardLineEntityName, type EntityKind } from "./managed-block.js";
+import { parseChecklist, renderChecklist } from "./checklist.js";
 import { loadEntity, ENTITY_STATUSES, type AcceptanceCriterion, type Tokenomics } from "./entity-schema.js";
 import type { Campaign, Mission, Task, Bug, BugSeverity } from "./types.js";
 import type { BugParent } from "./types.js";
@@ -180,7 +181,7 @@ export class BoardModel {
           updatedAt: mRead.mtime,
         };
         this.missions.set(mId, mission);
-        this.missionCriteria.set(mId, mf.criteria ? mf.criteria.map((c) => c.text) : checklistTexts(mf.acceptanceCriteria));
+        this.missionCriteria.set(mId, mf.criteria ? mf.criteria.map((c) => c.text) : parseChecklist(mf.acceptanceCriteria).map((c) => c.text));
         this.missionByFolder.set(mFolder, mId);
         this.missionsByCampaign.get(cId)!.push(mId);
         this.tasksByMission.set(mId, []);
@@ -454,19 +455,6 @@ function safeMtime(path: string): number {
   }
 }
 
-/** Render structured criteria back to the checklist string the entity API exposes. */
-/** The criterion texts of a rendered `- [ ] text` checklist (a legacy md mission's only form). */
-function checklistTexts(s: string): string[] {
-  return s
-    .split("\n")
-    .map((l) => /^- \[[ xX]\] (.*)$/.exec(l)?.[1])
-    .filter((t): t is string => t !== undefined);
-}
-
-function renderCriteria(cs: AcceptanceCriterion[]): string {
-  return cs.map((c) => `- [${c.done ? "x" : " "}] ${c.text}`).join("\n");
-}
-
 /** Resolve a stored/authored status string to a canonical entity status. */
 function resolveStatus(raw: string | undefined): string {
   if (!raw) return "draft";
@@ -528,7 +516,7 @@ function readEntity(root: string, folderPath: string, kind: "campaign" | "missio
       fields: {
         name: f.name,
         description: f.description,
-        acceptanceCriteria: renderCriteria(f.acceptanceCriteria),
+        acceptanceCriteria: renderChecklist(f.acceptanceCriteria),
         criteria: f.acceptanceCriteria,
         ownStatus: resolveStatus(f.status),
         role: f.role,

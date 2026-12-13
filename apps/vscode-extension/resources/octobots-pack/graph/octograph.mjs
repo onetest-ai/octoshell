@@ -3712,38 +3712,55 @@ function carryForward(raw) {
   }
   return out;
 }
-function parseCriteria(v) {
-  if (!Array.isArray(v))
-    return [];
-  const out = [];
-  for (const item of v) {
-    if (item && typeof item === "object" && "text" in item) {
-      out.push({
-        text: asString(item.text),
-        done: Boolean(item.done),
-        ...restOf(item, ["text", "done"])
-      });
+function describeValue(v) {
+  if (v === null || typeof v !== "object" || v instanceof Date)
+    return asString(v);
+  if (Array.isArray(v))
+    return JSON.stringify(v);
+  return Object.entries(v).map(([k, x]) => `${k}: ${x !== null && typeof x === "object" ? JSON.stringify(x) : asString(x)}`.trim()).join("; ");
+}
+function parseCriterion(item) {
+  if (item && typeof item === "object" && !Array.isArray(item) && !(item instanceof Date)) {
+    if ("text" in item) {
+      return { text: describeValue(item.text), done: Boolean(item.done), ...restOf(item, ["text", "done"]) };
     }
+    const keys = Object.keys(item);
+    const values = Object.values(item);
+    if (keys.length && keys.every((k, i) => k === String(i)) && values.every((v) => typeof v === "string" && v.length === 1)) {
+      return parseCriterion(values.join(""));
+    }
+    const text2 = describeValue(restOf(item, ["done"]));
+    return text2 ? { text: text2, done: Boolean(item.done) } : null;
   }
-  return out;
+  const s = describeValue(item).trim();
+  const box = /^(?:[-*]\s+)?\[([ xX])\]\s*([\s\S]*)$/.exec(s);
+  const text = box ? box[2] ?? "" : s;
+  return text ? { text, done: box ? box[1] !== " " : false } : null;
+}
+function parseCriteria(v) {
+  let items = [];
+  if (Array.isArray(v))
+    items = v;
+  else if (typeof v === "string") {
+    const lines = v.split(/\r?\n/).filter((l) => l.trim());
+    items = lines.every((l) => /^\s*[-*]\s+/.test(l)) ? lines.map((l) => l.replace(/^\s*[-*]\s+/, "")) : [v];
+  } else if (v && typeof v === "object") {
+    items = "text" in v ? [v] : Object.entries(v).map(([k, x]) => ({ [k]: x }));
+  }
+  return items.map(parseCriterion).filter((c) => c !== null);
+}
+function parseDocument(item) {
+  if (typeof item === "string" && item.trim())
+    return { label: item.trim(), target: item.trim() };
+  if (!item || typeof item !== "object" || !("target" in item))
+    return null;
+  const target = asString(item.target);
+  if (!target)
+    return null;
+  return { label: asString(item.label) || target, target, ...restOf(item, ["label", "target"]) };
 }
 function parseDocuments(v) {
-  if (!Array.isArray(v))
-    return [];
-  const out = [];
-  for (const item of v) {
-    if (item && typeof item === "object" && "target" in item) {
-      const target = asString(item.target);
-      if (target) {
-        out.push({
-          label: asString(item.label) || target,
-          target,
-          ...restOf(item, ["label", "target"])
-        });
-      }
-    }
-  }
-  return out;
+  return Array.isArray(v) ? v.map(parseDocument).filter((d) => d !== null) : [];
 }
 function parseTokenomics(v) {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -3776,6 +3793,43 @@ function loadEntity(text) {
 // ../board/dist/board-model.js
 import { readdirSync as readdirSync5, readFileSync as readFileSync7, statSync as statSync4 } from "node:fs";
 import { basename as basename2, dirname as dirname2, join as join8 } from "node:path";
+
+// ../board/dist/checklist.js
+var CHECKBOX = /^\s*-\s*\[([ xX])\]\s*(.*)$/;
+var INDENT = /^(?: {2}|\t)/;
+var ESCAPABLE = /^(\s*)(\\*-\s*\[[ xX]\])/;
+var ESCAPED = /^(\s*)\\(\\*-\s*\[[ xX]\])/;
+var checkboxStart = (line) => {
+  const m = CHECKBOX.exec(line);
+  return m ? { text: (m[2] ?? "").trim(), done: (m[1] ?? " ").toLowerCase() === "x" } : null;
+};
+function renderChecklist(items) {
+  return items.map(({ text, done }) => {
+    const [first = "", ...rest] = text.trim().split(/\r?\n/);
+    const more = rest.map((l) => l.trim() === "" ? "" : `  ${l.replace(ESCAPABLE, "$1\\$2")}`);
+    return [`- [${done ? "x" : " "}] ${first}`, ...more].join("\n");
+  }).join("\n");
+}
+function parseChecklist(s, start = checkboxStart) {
+  const out = [];
+  let cur = null;
+  let blanks = 0;
+  for (const line of (s ?? "").split(/\r?\n/)) {
+    if (line.trim() === "") {
+      blanks++;
+      continue;
+    }
+    if (cur && INDENT.test(line) && !CHECKBOX.test(line)) {
+      cur.text += "\n".repeat(blanks + 1) + line.replace(INDENT, "").replace(ESCAPED, "$1$2").trimEnd();
+    } else {
+      cur = start(line);
+      if (cur)
+        out.push(cur);
+    }
+    blanks = 0;
+  }
+  return out;
+}
 
 // ../board/dist/test-cases.js
 import { readdirSync as readdirSync4, statSync as statSync3 } from "node:fs";
@@ -4115,7 +4169,7 @@ var BoardModel = class {
           updatedAt: mRead.mtime
         };
         this.missions.set(mId, mission);
-        this.missionCriteria.set(mId, mf.criteria ? mf.criteria.map((c) => c.text) : checklistTexts(mf.acceptanceCriteria));
+        this.missionCriteria.set(mId, mf.criteria ? mf.criteria.map((c) => c.text) : parseChecklist(mf.acceptanceCriteria).map((c) => c.text));
         this.missionByFolder.set(mFolder, mId);
         this.missionsByCampaign.get(cId).push(mId);
         this.tasksByMission.set(mId, []);
@@ -4331,12 +4385,6 @@ function safeMtime(path) {
     return Date.now();
   }
 }
-function checklistTexts(s) {
-  return s.split("\n").map((l) => /^- \[[ xX]\] (.*)$/.exec(l)?.[1]).filter((t) => t !== void 0);
-}
-function renderCriteria(cs) {
-  return cs.map((c) => `- [${c.done ? "x" : " "}] ${c.text}`).join("\n");
-}
 function resolveStatus(raw) {
   if (!raw)
     return "draft";
@@ -4357,7 +4405,7 @@ function readEntity(root, folderPath, kind) {
       fields: {
         name: f.name,
         description: f.description,
-        acceptanceCriteria: renderCriteria(f.acceptanceCriteria),
+        acceptanceCriteria: renderChecklist(f.acceptanceCriteria),
         criteria: f.acceptanceCriteria,
         ownStatus: resolveStatus(f.status),
         role: f.role,
@@ -4424,13 +4472,7 @@ var RIO = token("Rio", "");
 
 // ../board/dist/write.js
 function parseCriteriaString(s) {
-  const out = [];
-  for (const line of (s ?? "").split("\n")) {
-    const m = line.match(/^\s*-\s*\[([ xX])\]\s*(.*)$/);
-    if (m)
-      out.push({ text: (m[2] ?? "").trim(), done: (m[1] ?? " ").toLowerCase() === "x" });
-  }
-  return out;
+  return parseChecklist(s).map((c) => ({ ...c }));
 }
 
 // src/board.ts
