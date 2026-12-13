@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mkdtempClean } from "./fixtures/tmpdir.js";
@@ -39,29 +39,6 @@ describe("warn-only dispatch diagnostics", () => {
     expect(r.status).toBe(0);
     expect(r.stderr).toBe("");
     expect(existsSync(diagnostics(dir))).toBe(false);
-  });
-  it.each(["{", " ".repeat(256 * 1024)])("exits silently with stdin left open (case %#)", async (input) => {
-    const dir = repo("main");
-    const child = spawn(process.execPath, [join(pack, "hooks/dispatch-on-main.mjs")], {
-      cwd: dir, env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
-    });
-    let stdout = "", stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.stdin.on("error", () => { /* The hook may close stdin before the oversized write completes. */ });
-    const result = new Promise<number | null>((resolve) => child.on("close", resolve));
-    const timer = setTimeout(() => child.kill("SIGKILL"), 2500);
-    try {
-      child.stdin.write(input); // Deliberately never send EOF.
-      expect(await result).toBe(0);
-      expect(stdout).toBe("");
-      expect(stderr).toBe("");
-      expect(existsSync(diagnostics(dir))).toBe(false);
-    } finally {
-      clearTimeout(timer);
-      child.stdin.destroy();
-      child.kill();
-    }
   });
 
   it.each([

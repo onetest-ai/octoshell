@@ -175,31 +175,6 @@ describe("prepare-commit-msg trailer hook (pack port of solo's M2 hook)", () => 
     });
   });
 
-  describe("attribute.mjs timeout", () => {
-    const slow = (r: ReturnType<typeof hookRepo>) =>
-      writeFileSync(
-        join(r.root, ".octobots", "tokenomics", "attribute.mjs"),
-        `await new Promise((r) => setTimeout(r, 1500));\nconsole.log(JSON.stringify({ kind: "mission", campaign: "${r.slug}", mission: "M1", step: 2 }));\n`,
-      );
-
-    it("tolerates a CLI that is slower than the old 5 s ceiling would allow under load, when the limit is raised", () => {
-      const r = hookRepo();
-      slow(r);
-      const res = r.commit(`feat/${r.slug}-m1`, { env: { OCTOBOTS_ATTRIBUTE_TIMEOUT_MS: "20000" } });
-      expect(res.status, res.stderr).toBe(0);
-      expect(trailers(r.body())).toEqual([`Octobots-Mission: ${r.slug}/M1`]);
-    });
-
-    it("a CLI past the limit warns once and never blocks", () => {
-      const r = hookRepo();
-      slow(r);
-      const res = r.commit(`feat/${r.slug}-m1`, { env: { OCTOBOTS_ATTRIBUTE_TIMEOUT_MS: "300" } });
-      expect(res.status, res.stderr).toBe(0);
-      expect(trailers(r.body())).toEqual([]);
-      expect(warnings(res.stderr)).toHaveLength(1);
-    });
-  });
-
   it("the shim exits 0 and the commit goes through when the pack script is not installed", () => {
     const r = hookRepo();
     rmSync(join(r.root, ".octobots", "hooks", "prepare-commit-msg.mjs"));

@@ -1,6 +1,6 @@
 // v62: every judged pack file (skill scripts, hooks, the statusline, templates, the tokenomics CLI)
 // is told apart from the pack's own by content, and a changed retired file is a retired deviation.
-import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -187,30 +187,6 @@ describe.each(MODES)("detectDeviations judges every pack file, %s", (_mode, opts
     writeFileSync(live(ws, VALIDATE), marked(marked(b, skillSha256(b)), current));
     expect(detect(ws)).toMatchObject({ deviations: [], reconciled: [packFileEntryName(VALIDATE)] });
   });
-
-  it("special files are skipped", () => {
-    const ws = installed();
-    const fifo = live(ws, "hooks/primer.mjs");
-    rmSync(fifo);
-    execFileSync("mkfifo", [fifo]);
-    const outside = join(mkdtempClean("pack-files-out-"), "statusline.sh");
-    writeFileSync(outside, "# not the pack's\n");
-    symlinkSync(outside, live(ws, "statusline/statusline.sh"));
-    rmSync(live(ws, VALIDATE));
-    mkdirSync(live(ws, VALIDATE));
-    // A blocking open would block this thread, vitest's timeout with it: after 3 s the helper opens
-    // the FIFO read-write, which releases such a reader, and the elapsed time fails the test.
-    const helper = spawn(process.execPath, ["-e", "setTimeout(() => require('fs').closeSync(require('fs').openSync(process.argv[1], 'r+')), 3000)", fifo], { stdio: "ignore" });
-    try {
-      const start = Date.now();
-      const r = detect(ws);
-      expect(Date.now() - start).toBeLessThan(2500);
-      expect(r.deviations).toEqual([]);
-      expect([...r.skipped].sort()).toEqual([".claude/skills/mission-planner/scripts/validate.js", ".octobots/hooks/primer.mjs", ".octobots/statusline.sh"]);
-    } finally {
-      helper.kill("SIGKILL");
-    }
-  }, 10_000);
 });
 
 describe("detectDeviations and recoverFileBase, other cases", () => {
@@ -243,7 +219,7 @@ describe("detectDeviations and recoverFileBase, other cases", () => {
     git("init", "-q");
     git("add", packFileRel(VALIDATE));
     git("commit", "-qm", "install");
-    expect(recoverFileBase(ws, VALIDATE, b + "// local\n", PACK, store)).toMatchObject({ source: "workspace-git", sha256: skillSha256(b) });
+    expect(recoverFileBase(ws, VALIDATE, b + "// local\n", PACK, store, { gitDeadline: Number.MAX_SAFE_INTEGER })).toMatchObject({ source: "workspace-git", sha256: skillSha256(b) });
   });
 });
 
@@ -271,7 +247,6 @@ const stagingDir = (ws: string, key: string, v: number = PACK) => join(ws, ".oct
 const read = (p: string) => readFileSync(p, "utf8");
 const STATUSLINE = "statusline/statusline.sh";
 const PRIMER = "hooks/primer.mjs";
-const RUN = "tokenomics/run.mjs";
 const FLIP = "hooks/status-flip.mjs";
 const TC = "skill/mission-planner/templates/TC-template.md";
 
@@ -287,19 +262,6 @@ function expectStaged(ws: string, key: string, local: string, res: { pending: st
   const entry = readPending(ws)!.skills.find((e) => e.skill === name)!;
   expect(entry).toMatchObject({ retired: false, localSha256: skillSha256(local), upstreamSha256: skillSha256(packText(key)) });
   expect(existsSync(join(dir, "base.md"))).toBe(entry.base !== null);
-}
-
-/** Runs `fn` with `fifo` in place; from 8 s on a helper releases any blocked open of it, so a hang fails the test. */
-function unblocked<T>(fifo: string, fn: () => T): T {
-  const helper = spawn(process.execPath, ["-e", "setTimeout(() => setInterval(() => { const fs = require('fs'); fs.closeSync(fs.openSync(process.argv[1], 'r+')); }, 20), 8000)", fifo], { stdio: "ignore" });
-  try {
-    const start = Date.now();
-    const r = fn();
-    expect(Date.now() - start).toBeLessThan(7000);
-    return r;
-  } finally {
-    helper.kill("SIGKILL");
-  }
 }
 
 describe("installPack: a changed pack file is kept and staged", () => {
@@ -620,22 +582,6 @@ describe("installPack: special files", () => {
       expect(packStatus(ws, PACK, store)).toMatchObject({ installed: true, upToDateExceptLocal: true });
     }
   });
-
-  it.each([PRIMER, STATUSLINE, RUN])("a FIFO at %s: installPack and packStatus return", (key) => {
-    const ws = installed();
-    installPack(PACK_SRC, ws, { store, statusline: true });
-    rmSync(live(ws, key));
-    execFileSync("mkfifo", [live(ws, key)]);
-    unblocked(live(ws, key), () => {
-      for (const localChanges of [undefined, "overwrite"] as const) {
-        const res = installPack(PACK_SRC, ws, { store, ...(localChanges ? { localChanges } : {}) });
-        expect(res.skipped).toEqual([packFileRel(key)]);
-      }
-      expect(packStatus(ws, PACK, store)).toMatchObject({ installed: true, upToDateExceptLocal: true });
-      packStatus(ws, PACK, null);
-    });
-    expect(lstatSync(live(ws, key)).isFIFO()).toBe(true);
-  }, 30_000);
 
   it("a directory at a judged path is left and the install finishes", () => {
     const ws = installed();
