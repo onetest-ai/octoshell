@@ -191,7 +191,14 @@ if (dupes.length) {
   ok("hooks", `${ourHookCount} hook registration(s), no duplicates`);
 }
 
-for (const r of retiredFound) warn("hooks", `${r} is a retired hook, registered but no longer shipped`, "reinstall the pack");
+// The installer keeps the retired reminder while the workspace's own set-status.js has no done guard.
+let setStatusText = null;
+try { setStatusText = readFileSync(join(ROOT, ".claude", "skills", "mission-planner", "scripts", "set-status.js"), "utf8"); } catch { /* absent */ }
+const unguarded = setStatusText !== null && !/^import\b[^;]*\bdoneProblems\b[^;]*completion-guard\.mjs/m.test(setStatusText);
+for (const r of retiredFound) {
+  if (unguarded) warn("hooks", `${r} is kept because this workspace's set-status.js has no done guard: a mission can be marked done with no checks`, "reconcile set-status.js (octobots-doctor skill), then reinstall the pack");
+  else warn("hooks", `${r} is a retired hook, registered but no longer shipped`, "reinstall the pack");
+}
 
 // Warn even for an opt-out: this diagnostic names the adoption step without failing the doctor.
 const dispatchPath = ".octobots/hooks/dispatch-on-main.mjs";

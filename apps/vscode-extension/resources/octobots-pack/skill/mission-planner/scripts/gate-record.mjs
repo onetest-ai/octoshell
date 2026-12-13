@@ -14,7 +14,7 @@ import { appendRecord, headCommit, HEADINGS, repoRootOf, trackedChanges } from "
 // `--verdict green` is refused unless n = m = the mission's current acceptance-criterion count and k = 0.
 // Exit codes: 0 written, 2 usage or an unreadable mission, 3 refused (not a git repository, git missing,
 // tracked changes outside the board, or a green verdict the counts do not support, including a mission
-// with no acceptance criteria).
+// with no acceptance criteria or one with no text).
 const USAGE = "usage: gate-record.mjs <mission-dir|mission.yaml> --verdict green|red|pending-human --qa <n>/<m> --still-open <k> [--note <text>]...";
 const usage = (msg, showUsage = true) => {
   if (msg) console.error(`gate-record: ${msg}`);
@@ -88,6 +88,8 @@ if (verdict === "green") {
   const criteria = Array.isArray(fields.acceptanceCriteria) ? fields.acceptanceCriteria.length : 0;
   const off = [];
   if (criteria === 0) off.push("the mission has no acceptance criteria");
+  const blank = criteria ? fields.acceptanceCriteria.filter((c) => !c.text.trim()).length : 0;
+  if (blank) off.push(`the mission has ${blank} acceptance criterion(s) with no text`);
   if (passed !== criteria) off.push(`${passed} criteria passed, but the mission has ${criteria}`);
   if (total !== criteria) off.push(`${qa[0]} counts ${total} criteria, but the mission has ${criteria}`);
   if (stillOpen !== 0) off.push(`stillOpen=${stillOpen}, but a green verdict needs stillOpen=0`);

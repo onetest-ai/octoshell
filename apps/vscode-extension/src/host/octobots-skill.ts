@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, mkdirSync, copyFileSync, statSync, rmSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
-import { installPrimer, registerClaudeHook, unregisterClaudeHook, claudeHookStatus, claudeHooksRegistered } from "./octobots-hooks.js";
+import { installPrimer, registerClaudeHook, unregisterClaudeHook, claudeHookStatus, claudeHooksRegistered, hasDoneGuard, missionGateRegistered } from "./octobots-hooks.js";
 import { installTokenomics, pricesKept, tokenomicsStatus, type PricesKept } from "./octobots-tokenomics.js";
 import { installGraph, graphStatus } from "./octograph-install.js";
 import { installStatusline, registerStatusline, unregisterStatusline, statuslineStatus } from "./octobots-statusline.js";
@@ -365,6 +365,12 @@ export function installPack(srcRoot: string, repoRoot: string, opts: InstallOpti
   /** The kept file names directly under a pack directory. */
   const keptIn = (dir: string): Set<string> => new Set([...keptPackPaths].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)));
 
+  // The mission-gate reminder goes only when set-status.js holds the done guard that replaced it: a
+  // workspace keeping its own set-status.js would otherwise have neither until it is reconciled.
+  const writesSetStatus = !report.newer.includes("mission-planner") && !keptPackPaths.has("skill/mission-planner/scripts/set-status.js");
+  const keepMissionGate = opts.hooks !== false && !writesSetStatus && !hasDoneGuard(repoRoot) && missionGateRegistered(repoRoot);
+  if (keepMissionGate) keptPackPaths.add("hooks/mission-gate.mjs");
+
   let written = 0;
   const keptFiles: string[] = [];
   const left = new Set([...deviated, ...report.newer]); // a retired skill left whole: changed, or newer than the pack
@@ -450,7 +456,7 @@ export function installPack(srcRoot: string, repoRoot: string, opts: InstallOpti
   if (opts.hooks === false) {
     unregisterClaudeHook(repoRoot);
   } else if (opts.hooks === true || already) {
-    registerClaudeHook(repoRoot, OCTOBOTS_PACK_VERSION);
+    registerClaudeHook(repoRoot, OCTOBOTS_PACK_VERSION, keepMissionGate);
     hooksRegistered = true;
   }
   // The status line follows the hooks rule exactly — opt-in, refresh-if-present — with one addition:
