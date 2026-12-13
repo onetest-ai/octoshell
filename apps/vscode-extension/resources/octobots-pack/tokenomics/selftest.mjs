@@ -786,6 +786,8 @@ function runCheckoutsSuite() {
   const sibling = join(base, "proj-wt-s1");
   const gone = join(main, ".worktrees", "gone");
   for (const w of [dotWt, claudeWt, sibling]) git(main, "worktree", "add", "-q", "--detach", w);
+  const named = join(base, "proj-wt-named");
+  git(main, "worktree", "add", "-q", "-b", "feat/named", named);
   const nested = join(main, "nested");
   const clone = join(main, ".worktrees", "clone");
   for (const d of [nested, clone]) repo(d, "demo-owner/other");
@@ -824,6 +826,34 @@ function runCheckoutsSuite() {
   const fromMain = parseSegments(collectRaw(main, env));
   check(tag("sessions of every worktree of this repository are read, and no other repository's"), sids(fromMain) === want, sids(fromMain));
   check(tag("a detached worktree's HEAD record does not take the main checkout's branch"), fromMain.find((s) => s.session_id === "s-head")?.branch !== "main", fromMain.find((s) => s.session_id === "s-head")?.branch);
+
+  // One session, started in main, whose HEAD turns ran in other folders: each turn's own folder decides.
+  const roamed = { [main]: "main", [join(main, "gone-folder")]: "main", [join(main, ".worktrees")]: "main",
+    [named]: "feat/named", [join(named, "gone-folder")]: "feat/named",
+    [dotWt]: "HEAD", [gone]: "HEAD", [nested]: "HEAD", [clone]: "HEAD", [join(base, "elsewhere")]: "HEAD" };
+  const later = new Date(Date.now() + 60_000).toISOString();
+  const roam = (list) => list.map(([cwd], i) => JSON.stringify({ ...JSON.parse(turn({ branch: "HEAD", requestId: `roam-${cwd}`, ts: later })), cwd })).join("\n") + "\n";
+  const byBranch = (list) => {
+    const n = {};
+    for (const b of list) n[b] = (n[b] ?? 0) + 1;
+    return JSON.stringify(Object.entries(n).sort());
+  };
+  const roamFile = join(projects, slugOf(main), "s-roam.jsonl");
+  writeFileSync(roamFile, roam(Object.entries(roamed)));
+  const agents = join(projects, slugOf(main), "s-roam", "subagents");
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, "agent-r.jsonl"), roam([[named]]).replace("roam-", "agent-"));
+  const roamRows = parseSegments(collectRaw(main, env)).filter((s) => s.session_id === "s-roam");
+  const spread = (kind) => byBranch(roamRows.filter((s) => s.kind === kind).flatMap((s) => Array(s.turns).fill(s.branch)));
+  check(tag("a HEAD turn takes its branch from the folder it ran in, and none when that folder cannot say"), spread("orchestrator") === byBranch(Object.values(roamed)), spread("orchestrator"));
+  check(tag("a subagent's HEAD turn in a worktree takes that worktree's branch"), spread("subagent") === byBranch(["feat/named"]), spread("subagent"));
+  rmSync(roamFile);
+  rmSync(join(projects, slugOf(main), "s-roam"), { recursive: true });
+  const oldName = main.replace("selftest-wt", "selftest.wt");
+  writeFileSync(roamFile, roam([[oldName], [join(oldName, "pkg")], [join(oldName, ".worktrees", "x")]]));
+  const renamedRows = byBranch(parseSegments(collectRaw(main, env)).filter((s) => s.session_id === "s-roam").flatMap((s) => Array(s.turns).fill(s.branch)));
+  check(tag("a renamed project's HEAD turns still take the main checkout's branch"), renamedRows === byBranch(["main", "main", "HEAD"]), renamedRows);
+  rmSync(roamFile);
   for (const [name, d] of [[".worktrees/", dotWt], [".claude/worktrees/", claudeWt], ["sibling", sibling]]) {
     const segs = parseSegments(collectRaw(d, env));
     check(tag(`run from a ${name} worktree reads the same sessions as main`), sids(segs) === want, sids(segs));

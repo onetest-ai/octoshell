@@ -167,9 +167,9 @@ const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return 
 const entries = (p) => { try { return readdirSync(p); } catch { return []; } };
 
 /**
- * Every session transcript of the project: `{ root, dir, slug, sessionId, file, checkout }`, main
- * checkout first under each root; `checkout` is the directory whose reflog covers the session, or
- * null. Two paths can share a slug, so the directory a session records decides. A directory that is
+ * Every session transcript of the project: `{ root, dir, slug, sessionId, file, checkout, cwd }`, main
+ * checkout first under each root; `cwd` is the directory the session started in and `checkout` the one
+ * whose reflog covers that, or null. Two paths can share a slug, so the directory a session records decides. A directory that is
  * gone can prove less: under the main slug it was the project before a rename, and directly under
  * .worktrees/ or .claude/worktrees/ it was a worktree.
  */
@@ -189,8 +189,9 @@ export function listSessions({ mainDir, worktrees, sub, slug, roots }) {
       for (const e of entries(dir)) {
         if (!e.endsWith(".jsonl")) continue;
         const file = join(dir, e);
-        const checkout = accept(firstCwd(file));
-        if (checkout !== undefined) out.push({ root, dir, slug: name, sessionId: e.slice(0, -6), file, checkout });
+        const cwd = firstCwd(file);
+        const checkout = accept(cwd);
+        if (checkout !== undefined) out.push({ root, dir, slug: name, sessionId: e.slice(0, -6), file, checkout, cwd });
       }
     };
     if (!isDir(root)) continue;
