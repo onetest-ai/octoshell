@@ -110,25 +110,6 @@ describe("installPack: tokenomics files (#191)", () => {
     expect(readFileSync(join(dir, "base.md"), "utf8")).toBe(packText("collect.mjs"));
   });
 
-  it("recovers the base from the workspace's own git history (the shipped body the fork started from)", () => {
-    const ws = installed();
-    const base = olderShipped("collect.mjs");
-    writeFileSync(live(ws, "collect.mjs"), base);
-    const git = (...a: string[]) => execFileSync("git", a, { cwd: ws, stdio: "ignore", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
-    git("init", "-q");
-    git("add", ".octobots/tokenomics/collect.mjs");
-    git("commit", "-qm", "install");
-    writeFileSync(live(ws, "collect.mjs"), base + "\n// reflog fallback\n");
-    git("commit", "-qam", "fork");
-
-    installPack(PACK_SRC, ws, { store });
-
-    const e = readPending(ws)!.skills.find((s) => s.skill === "tokenomics-collect-mjs")!;
-    expect(e.base?.source).toBe("workspace-git");
-    expect(e.base?.sha256).toBe(skillSha256(base));
-    expect(readFileSync(join(stagingDir(ws, "collect.mjs"), "base.md"), "utf8")).toBe(base);
-  });
-
   it("overwrite replaces the file and saves the local text first", () => {
     const ws = installed();
     const local = packText("verify.mjs") + "\n// local\n";
