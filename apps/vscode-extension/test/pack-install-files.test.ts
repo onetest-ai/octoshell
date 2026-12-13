@@ -409,6 +409,119 @@ describe("installPack: a changed pack file is kept and staged", () => {
 });
 
 describe("installPack: retired files", () => {
+  it("deletes the retired mission-gate hook an older pack installed", () => {
+    const ws = installed();
+    const key = "hooks/mission-gate.mjs";
+    const hash = Object.values(store.versions).flatMap((v) => v[key] ?? [])[0]!;
+    mk(live(ws, key), store.bodies[hash]!);
+    expect(installPack(PACK_SRC, ws, { store }).pending).toEqual([]);
+    expect(existsSync(live(ws, key))).toBe(false);
+  });
+
+  describe("a workspace whose own set-status.js has no done guard keeps the mission-gate reminder (N2)", () => {
+    const GATE = "hooks/mission-gate.mjs";
+    const SET_STATUS = "skill/mission-planner/scripts/set-status.js";
+    const settings = (ws: string) => join(ws, ".claude", "settings.json");
+    const gateEntries = (ws: string): Array<{ _octobots?: number }> =>
+      (JSON.parse(read(settings(ws))).hooks.PostToolUse as Array<{ _octobots?: number }>).filter((e) => JSON.stringify(e).includes("mission-gate.mjs"));
+    /** As an older pack left it: the reminder on disk and registered, beside a foreign hook. */
+    function older(setStatus: string | null, registered = true): string {
+      const ws = installed();
+      mk(live(ws, GATE), olderShipped(GATE));
+      if (setStatus !== null) writeFileSync(live(ws, SET_STATUS), setStatus);
+      mk(settings(ws), JSON.stringify({ hooks: { PostToolUse: [
+        { matcher: "Bash", hooks: [{ type: "command", command: "./other-tool/run.sh" }] },
+        ...(registered ? [{ matcher: "Bash", hooks: [{ type: "command", command: `node "\${CLAUDE_PROJECT_DIR}/.octobots/hooks/mission-gate.mjs"` }], _octobots: 64 }] : []),
+      ] } }));
+      return ws;
+    }
+    const localOld = `${olderShipped(SET_STATUS)}\n// local\n`;
+
+    it.each([["reconcile", undefined], ["keep", "keep"]] as const)("%s: the hook stays, once, until the new set-status.js is in place", (_n, localChanges) => {
+      const ws = older(localOld);
+      const opts = { store, ...(localChanges ? { localChanges } : {}) };
+      installPack(PACK_SRC, ws, opts);
+      installPack(PACK_SRC, ws, opts);
+      expect(existsSync(live(ws, GATE))).toBe(true);
+      expect(gateEntries(ws)).toEqual([expect.objectContaining({ _octobots: PACK })]);
+      expect(packStatus(ws, PACK, store).upToDateExceptLocal).toBe(true);
+
+      // Reconciled: the hook is now a leftover, so the install is reported as not current and removes it.
+      writeFileSync(live(ws, SET_STATUS), marked(packText(SET_STATUS), skillSha256(packText(SET_STATUS))));
+      expect(packStatus(ws, PACK, store).upToDateExceptLocal).toBe(false);
+      installPack(PACK_SRC, ws, { store });
+      expect(existsSync(live(ws, GATE))).toBe(false);
+      expect(gateEntries(ws)).toEqual([]);
+      expect(read(settings(ws))).toContain("./other-tool/run.sh");
+      expect(packStatus(ws, PACK, store).upToDateExceptLocal).toBe(true);
+    });
+
+    it.each(olderBodies(GATE).map((body, i) => [i, body] as const))("shipped hook body %i, once kept, runs beside the new status-flip.mjs", (_i, body) => {
+      const ws = older(localOld);
+      writeFileSync(live(ws, GATE), body);
+      installPack(PACK_SRC, ws, { store });
+      const r = spawnSync(process.execPath, [live(ws, GATE)], { input: "{}", encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: ws } });
+      expect([r.status, r.stderr]).toEqual([0, ""]);
+    });
+
+    it("overwrite removes a changed hook even when set-status.js cannot be replaced, and does not ask again", () => {
+      const ws = older(null);
+      writeFileSync(live(ws, GATE), "// my gate\n");
+      rmSync(live(ws, SET_STATUS));
+      writeFileSync(join(ws, "mine.js"), localOld);
+      symlinkSync(join(ws, "mine.js"), live(ws, SET_STATUS));
+      installPack(PACK_SRC, ws, { store, localChanges: "overwrite" });
+      expect(existsSync(live(ws, GATE))).toBe(false);
+      expect(gateEntries(ws)).toEqual([]);
+      expect(packStatus(ws, PACK, store).deviations).toEqual([]);
+    });
+
+    it("keeps only the reminder of an entry that also runs another of our hooks", () => {
+      const ws = older(localOld);
+      const s = JSON.parse(read(settings(ws)));
+      s.hooks.PostToolUse[1].hooks.push({ type: "command", command: 'node ".octobots/hooks/work-log.mjs"' });
+      writeFileSync(settings(ws), JSON.stringify(s));
+      installPack(PACK_SRC, ws, { store });
+      expect(read(settings(ws)).split("work-log.mjs")).toHaveLength(2);
+      expect(gateEntries(ws)).toHaveLength(1);
+    });
+
+    it("a kept entry whose file is gone is reported, and the next install drops it", () => {
+      const ws = older(localOld);
+      installPack(PACK_SRC, ws, { store });
+      rmSync(live(ws, GATE));
+      expect(packStatus(ws, PACK, store).upToDateExceptLocal).toBe(false);
+      installPack(PACK_SRC, ws, { store });
+      expect(gateEntries(ws)).toEqual([]);
+    });
+
+    it("malformed settings.json stops the install before it deletes anything", () => {
+      const ws = older(localOld);
+      writeFileSync(settings(ws), "{ nope");
+      expect(() => installPack(PACK_SRC, ws, { store })).toThrow();
+      expect(existsSync(live(ws, GATE))).toBe(true);
+    });
+
+    it.each([
+      ["overwrite", localOld, { localChanges: "overwrite" as const }],
+      ["an unchanged older set-status.js", olderShipped(SET_STATUS), {}],
+      ["a local edit on top of the guard", `${packText(SET_STATUS)}\n// local\n`, {}],
+      ["hooks declined", localOld, { hooks: false }],
+    ])("goes at once with %s", (_n, setStatus, opts) => {
+      const ws = older(setStatus);
+      installPack(PACK_SRC, ws, { store, ...opts });
+      expect(existsSync(live(ws, GATE))).toBe(false);
+      expect(read(settings(ws))).not.toContain("mission-gate");
+    });
+
+    it("an unregistered hook is not kept or registered", () => {
+      const ws = older(localOld, false);
+      installPack(PACK_SRC, ws, { store });
+      expect(existsSync(live(ws, GATE))).toBe(false);
+      expect(read(settings(ws))).not.toContain("mission-gate");
+    });
+  });
+
   it("a changed retired file is kept and staged as retired; an unchanged one is deleted", () => {
     const ws = installed();
     mk(live(ws, SET_STEP), "// local\n");

@@ -14,9 +14,11 @@
 // environment variable.
 
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { findLegacyWorkflowFolders, isCampaignDir, NO_LONGER_READ } from "./legacy-workflows.mjs";
+import { atRestWarning } from "./completion-guard.mjs";
+import { readEntity, resolveEntityFile } from "./entity-io.mjs";
 import { fileReconciledFrom, parseSkillMarker } from "./skill-marker.mjs";
 import { parseTestLanes } from "./lanes.mjs";
 import { readPending, readRegularFile, MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX } from "./pending-io.mjs";
@@ -148,7 +150,9 @@ if (existsSync(settingsPath) && settings === null) {
   fail("settings", `.claude/settings.json is not valid JSON — nothing below could be checked`, "fix the JSON by hand");
 }
 const hooks = (settings && settings.hooks) || {};
-const OUR_SCRIPTS = [".octobots/hooks/primer.mjs", ".octobots/hooks/work-log.mjs", ".octobots/hooks/mission-gate.mjs", ".octobots/hooks/dispatch-on-main.mjs"];
+const OUR_SCRIPTS = [".octobots/hooks/primer.mjs", ".octobots/hooks/work-log.mjs", ".octobots/hooks/dispatch-on-main.mjs"];
+const RETIRED_SCRIPTS = [".octobots/hooks/mission-gate.mjs"];
+const retiredFound = new Set();
 const dupes = [];
 let ourHookCount = 0;
 for (const [event, entries] of Object.entries(hooks)) {
@@ -167,6 +171,8 @@ for (const [event, entries] of Object.entries(hooks)) {
         fail("hooks", `malformed ${event} configuration: expected a hook object`, "fix .claude/settings.json");
         continue;
       }
+      const retired = RETIRED_SCRIPTS.find((s) => String(h.command ?? "").includes(s));
+      if (retired) { retiredFound.add(`${event} ${retired}`); continue; }
       const script = OUR_SCRIPTS.find((s) => String(h.command ?? "").includes(s));
       if (!script) continue;
       ourHookCount++;
@@ -183,6 +189,15 @@ if (dupes.length) {
   note("hooks", "no Octobots hooks registered — they are opt-in, so this is only a problem if you wanted them");
 } else {
   ok("hooks", `${ourHookCount} hook registration(s), no duplicates`);
+}
+
+// The installer keeps the retired reminder while the workspace's own set-status.js has no done guard.
+let setStatusText = null;
+try { setStatusText = readFileSync(join(ROOT, ".claude", "skills", "mission-planner", "scripts", "set-status.js"), "utf8"); } catch { /* absent */ }
+const unguarded = setStatusText !== null && !/^import\b[^;]*\bdoneProblems\b[^;]*completion-guard\.mjs/m.test(setStatusText);
+for (const r of retiredFound) {
+  if (unguarded && existsSync(join(ROOT, ...r.split(" ").at(-1).split("/")))) warn("hooks", `${r} is kept because this workspace's set-status.js has no done guard: a mission can be marked done with no checks`, "reconcile set-status.js (octobots-doctor skill), then reinstall the pack");
+  else warn("hooks", `${r} is a retired hook, registered but no longer shipped`, "reinstall the pack");
 }
 
 // Warn even for an opt-out: this diagnostic names the adoption step without failing the doctor.
@@ -257,6 +272,23 @@ else {
     warn("board",
       `${leftovers.length} leftover workflows/ folder(s), ${NO_LONGER_READ}: ${leftovers.join(", ")}`,
       "nothing to do — they are ignored and harmless, so you can leave them; to tidy up, move them aside by hand (the doctor never changes them)");
+  }
+  // A done mission with no Completion gate record at all (presence only; an unreadable mission.yaml is skipped).
+  for (const c of readdirSync(campaigns, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+    const missions = join(campaigns, c.name, "missions");
+    if (!existsSync(missions)) continue;
+    for (const m of readdirSync(missions, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+      const dir = join(missions, m.name);
+      let fields;
+      try {
+        const res = resolveEntityFile(dir, ["mission"]); // mission.yaml, else a legacy mission.md
+        if (!res) continue;
+        fields = readEntity(res.file, res.format);
+      } catch { continue; } // an unreadable mission is skipped; the others still report
+      const w = atRestWarning(fields);
+      // The path (relative to .octobots, `/`-separated) leads, so the finding can be found on disk.
+      if (w) warn("board", `${relative(join(ROOT, ".octobots"), dir).split(sep).join("/")}: ${w}`, "run the mission-completion-gate skill, or record why with set-status.js --force");
+    }
   }
 }
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   installStatusline,
   registerStatusline,
@@ -165,13 +165,46 @@ describe("doctor", () => {
         SessionStart: [{ hooks: [{ type: "command", command: ".octobots/hooks/primer.mjs" }] }],
         PostToolUse: [
           { hooks: [{ type: "command", command: ".octobots/hooks/work-log.mjs" }] },
-          { hooks: [{ type: "command", command: ".octobots/hooks/mission-gate.mjs" }] },
         ],
       },
     }));
     const { out } = doctor(repo, { CLAUDE_CONFIG_DIR: join(repo, ".claude") });
     const f = JSON.parse(out).findings.find((x: any) => x.area === "hooks");
     expect(f.level).toBe("ok");
+  });
+
+  it("reports a still-registered mission-gate hook as retired, and says nothing when it is gone", () => {
+    const repo = mkdtempClean("octo-doc-");
+    mkdirSync(join(repo, ".claude"), { recursive: true });
+    const write = (post: unknown[]) => writeFileSync(join(repo, ".claude", "settings.json"), JSON.stringify({ hooks: { PostToolUse: post } }));
+    write([
+      { hooks: [{ type: "command", command: ".octobots/hooks/work-log.mjs" }] },
+      { hooks: [{ type: "command", command: ".octobots/hooks/mission-gate.mjs" }] },
+    ]);
+    const withGate = JSON.parse(doctor(repo, { CLAUDE_CONFIG_DIR: join(repo, ".claude") }).out).findings.filter((x: any) => JSON.stringify(x).includes("mission-gate"));
+    expect(withGate).toHaveLength(1);
+    expect(withGate[0].msg).toContain("retired");
+    expect(withGate[0].fix).toBe("reinstall the pack");
+    write([{ hooks: [{ type: "command", command: ".octobots/hooks/work-log.mjs" }] }]);
+    const without = JSON.parse(doctor(repo, { CLAUDE_CONFIG_DIR: join(repo, ".claude") }).out).findings.filter((x: any) => JSON.stringify(x).includes("mission-gate"));
+    expect(without).toHaveLength(0);
+  });
+
+  it("says why the mission-gate hook is still there while set-status.js has no done guard (N2)", () => {
+    const repo = mkdtempClean("octo-doc-");
+    const gate = () => JSON.parse(doctor(repo, { CLAUDE_CONFIG_DIR: join(repo, ".claude") }).out).findings.filter((x: any) => JSON.stringify(x).includes("mission-gate"));
+    const setStatus = join(repo, ".claude", "skills", "mission-planner", "scripts", "set-status.js");
+    mkdirSync(dirname(setStatus), { recursive: true });
+    writeFileSync(join(repo, ".claude", "settings.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: ".octobots/hooks/mission-gate.mjs" }] }] } }));
+    writeFileSync(setStatus, "// local\n");
+    expect(gate()[0].fix).toBe("reinstall the pack"); // registered, but the hook file is gone
+    mkdirSync(join(repo, ".octobots", "hooks"), { recursive: true });
+    writeFileSync(join(repo, ".octobots", "hooks", "mission-gate.mjs"), "");
+    expect(gate()).toHaveLength(1);
+    expect(gate()[0].msg).toContain("no done guard");
+    expect(gate()[0].fix).toContain("reconcile set-status.js");
+    writeFileSync(setStatus, 'import { doneProblems } from "./completion-guard.mjs";\n');
+    expect(gate()[0].fix).toBe("reinstall the pack");
   });
 
   it("flags a status line registered by absolute path", () => {

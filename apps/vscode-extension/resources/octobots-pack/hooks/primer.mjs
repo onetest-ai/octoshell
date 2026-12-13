@@ -1,4 +1,4 @@
-// octobots-pack-version: 64
+// octobots-pack-version: 65
 // Shared Octobots session primer. Registered as a SessionStart/compaction hook in each backend
 // (Claude/Copilot/Codex). Emits the routing primer as additionalContext in the calling backend's
 // JSON shape, but ONLY in an Octobots repo. Self-gates on .octobots/ so it is inert elsewhere.
@@ -159,9 +159,10 @@ function graphBlock(projectDir) {
 //    case of `test/fixtures/pending-cases.json` through this script and asserts the skills it names
 //    are the fixture's `expected.reconcile` and the folder its `packVersion`.
 //  - `declaresTestLanes` is the primer's twin of `lanes.mjs`'s `parseTestLanes` (the rules are written
-//    there). `test/octobots-primer.test.ts` drives every case of `test/fixtures/lanes-cases.json`
-//    through this script, and `packages/board/test/scripts-cli-scenarios.test.ts` drives the same
-//    cases through doctor.js, so the two verdicts cannot drift apart.
+//    there, and the fence rule in `fences.mjs`). `test/octobots-primer.test.ts` drives every case of
+//    `test/fixtures/lanes-cases.json` through this script, and
+//    `packages/board/test/scripts-cli-scenarios.test.ts` drives the same cases through doctor.js, so
+//    the two verdicts cannot drift apart.
 //  - `listWorkflowDirs` is the primer's twin of `legacy-workflows.mjs`'s `findLegacyWorkflowFolders`,
 //    counted per `workflows/` folder (the unit doctor-acks.json acknowledges). `test/octobots-primer.test.ts`
 //    runs both over the same trees and asserts the same number.
@@ -247,22 +248,29 @@ function readAcks(projectDir) {
 // does: no AGENTS.md, one that is not such a file (never read), or one that declares no lanes.
 const MAX_AGENTS_BYTES = 1024 * 1024;
 const LANES_HEADING = /^##[ \t]+Test lanes[ \t]*$/i;
-const LANES_FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+// The fence rule of scripts/fences.mjs, repeated here (this script runs without the scripts folder).
+const FENCE_OPENER = /^ {0,3}((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:(`{3,})[^`]*$|(~{3,}))/;
+const FENCE_CLOSER = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/;
 const LANES_DECLARATION = /^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(fast|coverage)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*(.*)$/i;
 
 /** Whether `text` has a `## Test lanes` section that declares both `fast:` and `coverage:` (see lanes.mjs). */
 function declaresTestLanes(text) {
   const found = { fast: false, coverage: false };
-  let inFence = null;
+  let open = null; // the open fence: { run, inList }
   let inSection = false;
-  for (const line of text.split(/\r?\n/)) {
-    const fence = LANES_FENCE.exec(line);
-    if (fence) {
-      if (inFence === null) inFence = fence[1][0];
-      else if (inFence === fence[1][0]) inFence = null;
-      continue;
-    }
-    if (inFence === null) {
+  for (const line of text.split(/\r?\n|\r$/)) {
+    if (open) {
+      const c = FENCE_CLOSER.exec(line);
+      if (c && c[2][0] === open.run[0] && c[2].length >= open.run.length && (open.inList || /^ {0,3}$/.test(c[1]))) {
+        open = null;
+        continue;
+      }
+    } else {
+      const o = FENCE_OPENER.exec(line);
+      if (o) {
+        open = { run: o[2] ?? o[3], inList: o[1] !== "" };
+        continue;
+      }
       if (inSection && /^#{1,2}[ \t]/.test(line)) inSection = false;
       if (LANES_HEADING.test(line)) { inSection = true; continue; }
     }

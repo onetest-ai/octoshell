@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, writeFileSync, copyFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { readRegularText } from "./pack-updates.js";
 
 /** Copy the pack's hooks/ payload into <repo>/.octobots/hooks, except the file names in `keep` (local changes and special files). */
 export function installPrimer(srcRoot: string, repoRoot: string, keep: ReadonlySet<string> = new Set()): number {
@@ -43,9 +44,6 @@ export const OCTOBOTS_HOOK_SPECS = [
   // rather than an inference from branch names. Async: nothing downstream waits on it, and it must
   // never delay or fail the tool call.
   { event: "PostToolUse", script: ".octobots/hooks/work-log.mjs", matcher: "Bash", async: true },
-  // The mission gate steers the agent into the blocking completion gate when a mission flips to
-  // `done`. Synchronous by design: it injects a directive the orchestrator must act on first.
-  { event: "PostToolUse", script: ".octobots/hooks/mission-gate.mjs", matcher: "Bash", async: false },
   { event: "PreToolUse", script: ".octobots/hooks/dispatch-on-main.mjs", matcher: "Agent|Task", async: true },
 ] as const satisfies readonly { event: string; script: string; args?: string; matcher: string; async: boolean }[];
 
@@ -104,25 +102,57 @@ function claudeEntries(event: ClaudeEvent, version: number): HookEntry[] {
  * Recognising ours by marker ALONE was a duplication bug: an unmarked entry survived the filter,
  * a marked twin was appended beside it, and every subsequent install re-created the pair. Observed
  * in the field on a real board — primer.mjs registered twice on SessionStart and twice on
- * PreCompact, work-log.mjs and mission-gate.mjs twice each on PostToolUse — so every Bash tool call
+ * PreCompact, work-log.mjs twice on PostToolUse — so every Bash tool call
  * paid four hook processes instead of two, forever, with no way to clear it by reinstalling.
  */
 const OUR_SCRIPTS: readonly string[] = OCTOBOTS_HOOK_SPECS.map((spec) => spec.script);
 
+/**
+ * Hook scripts an older pack registered and this one no longer ships. `isOurs` still recognises
+ * them, so re-registration drops an old unmarked entry instead of leaving it to fail on every call.
+ */
+const RETIRED_HOOK_SCRIPTS: readonly string[] = [".octobots/hooks/mission-gate.mjs"];
+
+const isRetired = (h: { command?: string }): boolean => RETIRED_HOOK_SCRIPTS.some((s) => (h.command ?? "").includes(s));
+const runsRetired = (entry: HookEntry): boolean => (entry.hooks ?? []).some(isRetired);
+
+/**
+ * True when the workspace's set-status.js holds the mission done guard, which replaced the mission-gate
+ * reminder. A workspace that changed set-status.js keeps its own copy until that is reconciled, so the
+ * file itself is read, not the pack version.
+ */
+export function hasDoneGuard(repoRoot: string): boolean {
+  const file = join(repoRoot, ".claude", "skills", "mission-planner", "scripts", "set-status.js");
+  try { return /^import\b[^;]*\bdoneProblems\b[^;]*completion-guard\.mjs/m.test(readRegularText(file)); } catch { return false; }
+}
+
+/** True when the retired mission-gate reminder is on disk and registered, so an install could keep it. Throws on malformed settings. */
+export function missionGateRegistered(repoRoot: string): boolean {
+  if (!RETIRED_HOOK_SCRIPTS.every((s) => existsSync(join(repoRoot, ...s.split("/"))))) return false;
+  const hooks = (readJson(join(repoRoot, ".claude", "settings.json")).hooks ?? {}) as Record<string, HookEntry[]>;
+  return (hooks.PostToolUse ?? []).some(runsRetired);
+}
+
 /** True when this entry is one of ours — by marker, or by the script its command runs. */
 function isOurs(entry: HookEntry): boolean {
   if (entry._octobots !== undefined) return true;
-  return (entry.hooks ?? []).some((h) => OUR_SCRIPTS.some((s) => (h.command ?? "").includes(s)));
+  const known = [...OUR_SCRIPTS, ...RETIRED_HOOK_SCRIPTS];
+  return (entry.hooks ?? []).some((h) => known.some((s) => (h.command ?? "").includes(s)));
 }
 
-/** Idempotently merge our SessionStart + PostToolUse entries into <repo>/.claude/settings.json. */
-export function registerClaudeHook(repoRoot: string, version: number): void {
+/**
+ * Idempotently merge our SessionStart + PostToolUse entries into <repo>/.claude/settings.json.
+ * `keepMissionGate` leaves one entry of the retired reminder, for a workspace with no done guard yet.
+ */
+export function registerClaudeHook(repoRoot: string, version: number, keepMissionGate = false): void {
   const path = join(repoRoot, ".claude", "settings.json");
   const settings = readJson(path);
   const hooks = (settings.hooks ??= {}) as Record<string, HookEntry[]>;
   for (const event of CLAUDE_EVENTS) {
     const arr = (hooks[event] ?? []).filter((e) => !isOurs(e)); // drop our prior entries, marked or not
     arr.push(...claudeEntries(event, version));
+    const gate = keepMissionGate && event === "PostToolUse" ? (hooks[event] ?? []).find(runsRetired) : undefined;
+    if (gate) arr.push({ ...gate, hooks: gate.hooks.filter(isRetired), _octobots: version });
     hooks[event] = arr;
   }
   dropOursFrom(hooks, RETIRED_CLAUDE_EVENTS);
@@ -170,7 +200,8 @@ export function claudeHookStatus(repoRoot: string, version: number): { present: 
   // reports `present: false`, so re-running the installer repairs it rather
   // than reporting a partial install as healthy.
   const present = mine.every((entries) => entries.length > 0);
-  const leftover = RETIRED_CLAUDE_EVENTS.some((event) => ours(event).length > 0);
+  const leftover = RETIRED_CLAUDE_EVENTS.some((event) => ours(event).length > 0) ||
+    (mine.flat().some(runsRetired) && (hasDoneGuard(repoRoot) || !missionGateRegistered(repoRoot)));
   const scriptsMatch = CLAUDE_EVENTS.every((event) => claudeEntries(event, version).every((expected) =>
     (hooks[event] ?? []).some((entry) => entry.matcher === expected.matcher &&
       expected.hooks.every((h) => entry.hooks.some((actual) => actual.command === h.command)))));
