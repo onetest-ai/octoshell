@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dumpEntity, readEntity, resolveEntityFile } from "./entity-io.mjs";
-import { appendRecord, headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
-import { parseTestLanes } from "./lanes.mjs";
+import { appendRecord, boardRelPath, headCommit, HEADINGS, repoRootOf, trackedChanges } from "./completion-guard.mjs";
+import { coverageLane } from "./lanes.mjs";
 import { readRegularFile } from "./pending-io.mjs";
 
 // Run the mechanical part of the mission completion gate (the coverage lane from AGENTS.md
@@ -64,23 +64,33 @@ try {
   refuse(`git failed: ${String(e.message).split("\n")[0]}`);
 }
 
-// The lane: the `coverage` command, unless it is missing or still holds a <placeholder>.
+// The lane: the `coverage` command of the AGENTS.md beside the board, else of the one at the repo root (a
+// workspace can be a subfolder of the repository), run in that file's folder. AGENTS.md that declares no
+// lanes skips it with a warning; lanes that are declared but cannot run (a <placeholder>, no coverage
+// line, a hidden heading), or a file that cannot be read, make the record red.
 let command = null;
-let warned = false;
-try {
-  const lanes = parseTestLanes(readRegularFile(join(repoRoot, "AGENTS.md"), { max: 1024 * 1024 }));
-  if (lanes.coverage && !/<[A-Za-z][\w-]*>/.test(lanes.coverage)) command = lanes.coverage;
-} catch (e) {
-  if (e?.code !== "ENOENT") {
-    console.error("gate-checks: warning: AGENTS.md is not a readable regular file of at most 1 MiB, so its § Test lanes could not be read; running the parked-test scan only");
-    warned = true;
+let problem = null;
+let laneDir = repoRoot;
+const board = boardRelPath(repoRoot, missionDir);
+for (const dir of new Set([...(board === "." ? [] : [dirname(join(repoRoot, board))]), repoRoot])) {
+  const file = join(dir, "AGENTS.md");
+  try {
+    ({ command, problem } = coverageLane(readRegularFile(file, { max: 1024 * 1024 })));
+  } catch {
+    // Absent is no declaration; anything else there (a FIFO, a broken link, a huge file) may hold one.
+    if (lstatSync(file, { throwIfNoEntry: false })) problem = "AGENTS.md is not a readable regular file of at most 1 MiB";
+  }
+  if (command !== null || problem) {
+    laneDir = dir;
+    break;
   }
 }
 let exit = "skipped";
 if (command === null) {
-  if (!warned) console.error("gate-checks: warning: no usable coverage lane in AGENTS.md § Test lanes; running the parked-test scan only");
+  if (problem) console.error(`gate-checks: red: the coverage lane in ${join(laneDir, "AGENTS.md")} § Test lanes cannot run: ${problem}`);
+  else console.error("gate-checks: warning: no coverage lane in AGENTS.md § Test lanes; running the parked-test scan only");
 } else {
-  const lane = spawnSync("sh", ["-c", command], { cwd: repoRoot, stdio: "inherit" });
+  const lane = spawnSync("sh", ["-c", command], { cwd: laneDir, stdio: "inherit" });
   exit = String(lane.status ?? (lane.signal ? `signal ${lane.signal}` : "error"));
 }
 
@@ -105,7 +115,7 @@ if (parked === "error") {
   console.error(`gate-checks: scan-parked: ${parkedNote}`);
 }
 
-let green = (command === null || exit === "0") && parked === "0 unsigned";
+let green = problem === null && (command === null || exit === "0") && parked === "0 unsigned";
 let moved = false;
 try {
   moved = headCommit(repoRoot) !== commit || trackedChanges(repoRoot, missionDir).length > 0;
@@ -119,7 +129,7 @@ const record = [
   `## ${HEADINGS.gate} (${at})`,
   `Verdict: ${green ? "green" : "red"}`,
   `Commit: ${commit}`,
-  command === null ? "Lane: none, no coverage lane in AGENTS.md § Test lanes" : `Lane: coverage \`${command}\``,
+  problem ? `Lane: not runnable: ${problem}` : command === null ? "Lane: none, no coverage lane in AGENTS.md § Test lanes" : `Lane: coverage \`${command}\``,
   `Exit: ${exit}`,
   `Parked: ${parked}`,
   ...(parkedNote ? [`Note: scan-parked: ${parkedNote}`] : []),

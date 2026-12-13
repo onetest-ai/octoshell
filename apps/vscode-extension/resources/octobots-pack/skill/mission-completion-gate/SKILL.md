@@ -117,7 +117,10 @@ dispatches the addressee with them, and then hands the answers back in a follow-
    not on the PATH (install it, then run again), or the mission is not in a git repository. Outside
    git the guard cannot check any record, and you may not use `--force` yourself: stop and ask the user. Only their override gets past it:
    `set-status.js <campaign-dir> "<M<n> - name>" done --force=<reason>`, or the status dropdown's
-   "Mark done anyway". Exit 2 means the mission could not be read: fix its file and run again. Without a coverage lane it warns and records only the parked-test scan. If the
+   "Mark done anyway". Exit 2 means the mission could not be read: fix its file and run again. When `AGENTS.md` has no
+   Test lanes section, it warns and records only the parked-test scan. When the section is there but
+   its coverage command cannot run (a `<placeholder>`, no `coverage:` line, a heading hidden in an
+   unclosed code block), or the file cannot be read, the record is red and its `Lane:` line says what to fix in `AGENTS.md`. If the
    coverage lane runs longer than 10 minutes, ask the person to run the same command in a terminal.
    **Changes that are not the mission's.** The exit-3 list can hold tracked changes the mission did
    not make: the user's own edits, or a pack upgrade that touched tracked `.claude/` files. Never

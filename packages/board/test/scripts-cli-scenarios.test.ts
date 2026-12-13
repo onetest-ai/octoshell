@@ -852,6 +852,15 @@ describe("pack doctor.js", () => {
         });
         expect(parseTestLanes("# nothing\n")).toEqual({ section: false, fast: null, coverage: null });
         expect(parseTestLanes("## Test lanes\nprose only\n")).toEqual({ section: true, fast: null, coverage: null });
+        // A code span around the whole command is unwrapped; backticks that belong to the command stay.
+        const cmd = (v: string) => parseTestLanes(`## Test lanes\ncoverage: ${v}\n`).coverage;
+        expect(cmd("`make x`")).toBe("make x");
+        expect(cmd("test -n `echo ok`")).toBe("test -n `echo ok`");
+        expect(cmd("`echo a` && `echo b`")).toBe("`echo a` && `echo b`");
+        expect(cmd("`` test -n `echo ok` ``")).toBe("test -n `echo ok`");
+        expect(cmd("`make x")).toBe("make x");
+        expect(cmd("make x`")).toBe("make x");
+        expect(cmd("` `")).toBe(null);
       });
     });
 

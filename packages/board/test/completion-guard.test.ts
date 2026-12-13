@@ -501,6 +501,27 @@ describe("doneProblems: smoke-test checks", () => {
     expect(p?.next).toMatch(/set-criterion\.js .* add "<criterion>"/);
   });
 
+  it("a criterion with no text cannot be done, ticked or not (N6)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    const fields = { ...fieldsOf(b), acceptanceCriteria: [{ text: " \t", done: true }, { text: "real", done: true }] };
+    const p = guard.doneProblems({ missionDir: b.missionDir, fields }).find((x) => x.check === "criteria");
+    expect(p?.message).toBe("1 of 2 acceptance criteria have no text");
+    expect(p?.next).toContain("write or remove");
+  });
+
+  it("a symlinked mission.yaml is refused: the checks would read another folder than the mission's (N1)", () => {
+    const repo = initRepo();
+    const b = makeBoard(repo);
+    const fake = join(b.campaignDir, "missions", "fake");
+    mkdirSync(fake);
+    symlinkSync(join(b.missionDir, "mission.yaml"), join(fake, "mission.yaml"));
+    const p = guard.doneProblems({ missionDir: fake, fields: fieldsOf(b) }).find((x) => x.check === "file");
+    expect(p?.message).toContain("is a symlink");
+    expect(p?.next).toContain(b.missionDir);
+    expect(guard.doneProblems({ missionDir: b.missionDir, fields: fieldsOf(b) }).some((x) => x.check === "file")).toBe(false);
+  });
+
   it("pending-human tells the agent to wait for the person, not to rerun phases 2-3 (M5)", () => {
     const repo = initRepo();
     const b = makeBoard(repo);
@@ -628,6 +649,19 @@ describe("atRestWarning", () => {
     expect(guard.atRestWarning(done([green, red].join("\n\n")))).toEqual(expect.any(String));
     expect(guard.atRestWarning(done([red, "## Completion gate overridden (2026-11-27T11:00:00Z)\nwhy"].join("\n\n")))).toBeNull();
     expect(guard.atRestWarning(done(["## Completion gate (2026-10-08): GREEN", red].join("\n\n")))).toEqual(expect.any(String));
+  });
+
+  it.each([
+    ["RED (not yet green)", true],
+    ["not fully green", true],
+    ["RED, NOT GREEN", true],
+    ["was RED, now GREEN", false],
+    ["not yet fully green", true],
+    ["GREEN (2 nits not fixed)", false],
+    ["GREEN, was not yet green on the first run", false],
+    ["GREEN (2 nits, not blocking green)", false],
+  ])("legacy heading: Completion gate — %s warns: %s (N8)", (tail, warns) => {
+    expect(guard.atRestWarning({ name: "M1", status: "done", notes: `## Completion gate — ${tail}` }) !== null).toBe(warns);
   });
 
   it("reads Verdict like the guard does: a lowercase key counts", () => {

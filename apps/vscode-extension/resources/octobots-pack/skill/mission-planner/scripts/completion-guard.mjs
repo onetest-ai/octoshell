@@ -10,7 +10,7 @@
 // board (`git diff --quiet [--cached] <commit> -- . ':(exclude,literal)<board>'`). Any git error
 // means not current; `currencyIssue` names the reason. A missing git binary throws ENOGIT.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childDirs, mapBoardStatus, readEntity, resolveEntityFile } from "./entity-io.mjs";
@@ -23,7 +23,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 const LEGACY_HEAD_RE = /^##\s+(?:Mission[- ])?completion gate\b/i;
 const LEGACY_GREEN_RE = /^##\s+(?:Mission[- ])?completion gate\b.*\bGREEN\b/i;
-const NOT_GREEN_RE = /overridden|GREEN\?|not green/i;
+// `not green` anywhere, or the first "green" negated ("RED (not yet green)"); "GREEN, was not yet green" is green.
+const NOT_GREEN_RE = /overridden|GREEN\?|not green|^(?:(?!\bgreen\b).)*\bnot\s+(?:\w+\s+){1,2}green\b/i;
 const headRe = (heading) => new RegExp(`^## ${escapeRe(heading)} \\((\\d{4}-\\d{2}-\\d{2}T[\\d:]+Z)\\)[ \\t]*$`);
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -307,6 +308,24 @@ export function doneProblems({ missionDir: given, fields, campaignDir }) {
     });
   }
 
+  // The checks below read the folder the mission is in; a symlinked file belongs to another folder.
+  const file = resolveEntityFile(given, ["mission"])?.file;
+  if (file && lstatSync(file).isSymbolicLink()) {
+    problems.push({
+      check: "file",
+      message: `${file} is a symlink, so its tasks, tests and code cannot be checked from here`,
+      next: `set the status in the mission's own folder, ${quote(dirname(real(file)))}`,
+    });
+  }
+
+  const blank = criteria.filter((c) => !String(c.text ?? "").trim()).length;
+  if (blank) {
+    problems.push({
+      check: "criteria",
+      message: `${blank} of ${criteria.length} acceptance criteria have no text`,
+      next: "write or remove each one (the mission view, or loadEntity/dumpEntity in entity-io.mjs), then run the gate",
+    });
+  }
   const unticked = criteria.filter((c) => !c.done).length;
   if (criteria.length === 0) {
     problems.push({
