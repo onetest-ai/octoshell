@@ -25,9 +25,9 @@
 // Usage: node .octobots/tokenomics/collect.mjs [--project-dir DIR] [--projects-dir DIR] [--quiet]
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
-import { gitFreeEnv, listSessions, locateTranscripts } from "./checkouts.mjs";
+import { cwdInside, gitFreeEnv, listSessions, locateTranscripts } from "./checkouts.mjs";
 
 const args = process.argv.slice(2);
 // --help prints usage and exits before the script reads or writes anything.
@@ -68,8 +68,10 @@ const TOKEN_KEYS = [
 // record the real branch; the fallback matters when old transcripts are
 // collected again.
 //
-// For a "HEAD" record the branch is read from the reflog of the main checkout,
-// which records which branch HEAD pointed at over time. Only "HEAD" triggers it:
+// For a "HEAD" record the branch is read from the reflog of the checkout the turn
+// ran in, which records which branch HEAD pointed at over time. That is the record's
+// own `cwd`, not the session's: a session started in main often works in worktrees.
+// A removed worktree took its reflog with it, so its records stay "HEAD". Only "HEAD" triggers it:
 // a record with no gitBranch (a session outside git) stays "(none)", and a real
 // branch name always wins. A record is resolved only when the reflog covers its
 // time (it is at or after the oldest reflog entry); otherwise it stays "HEAD".
@@ -115,6 +117,30 @@ function branchTimeline(dir) {
   return events;
 }
 
+// The checkouts of this project, whole (a workspace may be a subdirectory of them), innermost first.
+const CHECKOUTS = [...LOCATED.worktrees, MAIN_DIR]
+  .map((d) => (LOCATED.sub ? resolve(d, relative(LOCATED.sub, "")) : d))
+  .sort((a, b) => b.length - a.length);
+const isIn = (dir, cwd) => cwd === dir || cwd.startsWith(dir + sep);
+/** Is `cwd` under a worktree folder of `dir`? One that is still a worktree has its own checkout. */
+const inWorktreeOf = (dir, cwd) => /^(?:\.claude[\\/]worktrees|\.worktrees)[\\/]./.test(relative(dir, cwd));
+
+const owners = new Map(); // session start + cwd -> checkout
+/** The checkout whose reflog covers a turn made in `cwd`, or null when none does. */
+function checkoutOf(cwd, session) {
+  if (typeof cwd !== "string" || !cwd || cwd === session.cwd) return session.checkout;
+  const key = `${session.cwd}\0${session.checkout}\0${cwd}`;
+  if (!owners.has(key)) {
+    let dir = CHECKOUTS.find((d) => cwdInside(cwd, [d]));
+    // A project renamed since: what lay under the folder the session started in moved with it.
+    if (!dir && session.cwd && !existsSync(session.cwd) && isIn(session.cwd, cwd)) {
+      dir = inWorktreeOf(session.cwd, cwd) ? null : session.checkout;
+    }
+    owners.set(key, dir && !inWorktreeOf(dir, cwd) ? dir : null);
+  }
+  return owners.get(key);
+}
+
 function resolveBranch(gitBranch, timestamp, checkout) {
   if (gitBranch !== "HEAD" || !checkout) return gitBranch || "(none)";
   const t = timestamp ? new Date(timestamp) : null;
@@ -138,9 +164,9 @@ function resolveBranch(gitBranch, timestamp, checkout) {
 //   * the branch is resolved PER RECORD, and one long session spans many
 //     branches, so buckets are per-branch, not per-file.
 // ---------------------------------------------------------------------------
-// `checkout`: the directory whose reflog covers this session, or null (a removed worktree).
+// `session`: its `cwd` and `checkout`, as listSessions gives them.
 // `skip`: request ids already counted in another copy; a record without an id cannot be told apart.
-function aggregate(file, checkout, skip) {
+function aggregate(file, session, skip) {
   const buckets = new Map(); // branch -> bucket
   const seen = new Set();
   let text;
@@ -159,7 +185,7 @@ function aggregate(file, checkout, skip) {
     const msg = d.message;
     if (!msg || typeof msg !== "object") continue;
 
-    const branch = resolveBranch(d.gitBranch, d.timestamp, checkout);
+    const branch = resolveBranch(d.gitBranch, d.timestamp, d.gitBranch === "HEAD" ? checkoutOf(d.cwd, session) : null);
     let b = buckets.get(branch);
     if (!b) {
       b = {
@@ -280,10 +306,11 @@ function collect() {
   } };
 
   const sessions = listSessions(LOCATED);
-  for (const { dir: slugDir, slug, sessionId, file: sessionFile, checkout } of sessions) {
+  for (const session of sessions) {
+    const { dir: slugDir, slug, sessionId, file: sessionFile } = session;
     current = slug === PROJECT_SLUG ? "main" : "wt";
     // --- main thread (the orchestrator) ---
-    for (const bucket of aggregate(sessionFile, checkout).values()) {
+    for (const bucket of aggregate(sessionFile, session).values()) {
       if (bucket.turns === 0) continue;
       const base = (branch) => ({
         segment_id: `${sessionId}:main:${branch}`,
@@ -292,7 +319,7 @@ function collect() {
         kind: "orchestrator",
         agent_type: null,
       });
-      segments.push(bucketToSegment(bucket, base(bucket.branch)), { bucket, file: sessionFile, checkout, base });
+      segments.push(bucketToSegment(bucket, base(bucket.branch)), { bucket, file: sessionFile, session, base });
     }
 
     // --- subagents: every *.jsonl under <session>/subagents/, RECURSIVELY ---
@@ -313,7 +340,7 @@ function collect() {
       }
       // `subagents/workflows/wf_<id>/…` — record which workflow run it belongs to.
       const workflowId = dir.split("/").find((p) => p.startsWith("wf_")) ?? null;
-      for (const bucket of aggregate(join(dir, file), checkout).values()) {
+      for (const bucket of aggregate(join(dir, file), session).values()) {
         if (bucket.turns === 0) continue;
         const base = (branch) => ({
           segment_id: `${sessionId}:${agentId}:${branch}`,
@@ -325,7 +352,7 @@ function collect() {
           spawn_depth: meta.spawnDepth ?? null,
           workflow_id: workflowId,
         });
-        segments.push(bucketToSegment(bucket, base(bucket.branch)), { bucket, file: join(dir, file), checkout, base });
+        segments.push(bucketToSegment(bucket, base(bucket.branch)), { bucket, file: join(dir, file), session, base });
       }
     }
   }
@@ -334,8 +361,8 @@ function collect() {
   return [...classes.values()].flatMap((c) => {
     const [win, lose] = size(c.wt) > size(c.main) ? ["wt", "main"] : ["main", "wt"];
     const files = new Map(c.again[lose].map((f) => [f.file, f]));
-    for (const { file, checkout, base } of files.values()) {
-      for (const bucket of aggregate(file, checkout, c.ids[win]).values()) {
+    for (const { file, session, base } of files.values()) {
+      for (const bucket of aggregate(file, session, c.ids[win]).values()) {
         if (bucket.turns === 0) continue;
         for (const id of bucket.ids) c.ids[win].add(id);
         const s = bucketToSegment(bucket, base(bucket.branch));
