@@ -82,4 +82,16 @@ describe("doctor.js start checks", () => {
       fix: "reconcile set-status.js (octobots-doctor skill), then reinstall the pack",
     });
   });
+
+  it("warns, never reports ok, when the workspace has no readable set-status.js", () => {
+    config(["node", "-e", ""]);
+    const f = findings();
+    expect(f.some((x) => x.level === "ok")).toBe(false);
+    expect(f).toContainEqual({
+      level: "warn",
+      area: "start-checks",
+      msg: "this workspace's set-status.js is missing or unreadable: agents start work unchecked, only the status dropdown checks",
+      fix: 'run "Octobots: Install Octobots Pack"',
+    });
+  });
 });

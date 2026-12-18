@@ -18,7 +18,7 @@ export interface DispatchCtx {
     openFolder?: () => Promise<string | null>;
     /** A modal confirmation: resolves true only when the user picks `actionLabel`. */
     confirm: (message: string, actionLabel: string) => Promise<boolean>;
-    /** A non-modal warning (a start check's warn exit). Optional: absent, warnings are dropped. */
+    /** A non-modal warning: a set-status.js `warning:` line, such as a start check's warn exit. Optional: absent, warnings are dropped. */
     warn?: (message: string) => void;
   };
   /** Host editor capability — keeps this module free of a direct `vscode` import (testable). */
@@ -35,7 +35,8 @@ export interface DispatchCtx {
    * Moves a mission, task or bug into executing through the pack's set-status.js, which runs the
    * workspace's start checks (and a mission's plan review). Optional: absent when the workspace has no
    * `.octobots/start-checks.json`, in which case the plain board write is used. A rejection is an error
-   * no override can pass (a malformed config, or a file changed while the checks ran).
+   * no override can pass: for example an untrusted workspace, a malformed config, a file changed while
+   * the checks ran, or the script timing out.
    */
   startGuarded?: (
     kind: "mission" | "task" | "bug",
@@ -52,14 +53,18 @@ type RpcHandler<M extends RpcMethod> = (
 
 export class RpcError extends Error {}
 
-/** The reason a dropdown-confirmed plan-review override records in the mission notes. */
+/** The `--force` reason every dropdown-confirmed override (plan review, start checks, done gate) records in the entity's notes. */
 const DROPDOWN_FORCE_REASON = "confirmed in the extension's status dropdown";
 
 /**
  * Set a status. A failed write (entity not found or unknown status) throws, so the UI shows it
- * instead of silently reverting to draft. A mission start without a plan review asks the user to
- * confirm (modal); Confirm retries with a recorded override, Cancel leaves the board untouched and
- * returns the stored status so the view can re-render it.
+ * instead of silently reverting to draft. Three moves are guarded, each with a modal confirm whose
+ * Confirm retries with a recorded override and whose Cancel leaves the board untouched and returns the
+ * stored status so the view can re-render it:
+ * - with start checks configured (`startGuarded`), a task, bug or mission start runs set-status.js,
+ *   which also covers a mission's plan review ("Start anyway");
+ * - a mission done runs set-status.js's completion gate (`missionDone`, "Mark done anyway");
+ * - otherwise a mission start without a plan review is refused by the plain write ("Start without a review").
  */
 async function applyStatus(
   c: DispatchCtx,
@@ -76,8 +81,9 @@ async function applyStatus(
       for (const w of first.warnings) c.dialog.warn?.(w);
       return { ok: true };
     }
-    // One confirm covers exactly what the refusal listed: set-status.js reports a mission's plan review
-    // and its start checks together, and the forced run records an override for each that failed.
+    // set-status.js reports a mission's plan review and its start checks in one refusal, so one confirm
+    // answers all of them. The forced run re-runs the checks and records an override for each guard
+    // that fails then (normally exactly the ones shown).
     const confirmed = await c.dialog.confirm(first.message, "Start anyway");
     if (!confirmed) {
       const stored = kind === "mission" ? c.board.getMission(id)?.status : kind === "task" ? c.board.getTask(id)?.status : c.board.getBug(id)?.status;

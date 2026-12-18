@@ -88,6 +88,13 @@ describe("loadStartChecks", () => {
     });
   }
 
+  it("reports a config it cannot read as unreadable, not as bad JSON", () => {
+    mkdirSync(join(root, ".octobots", "start-checks.json"));
+    const r = load();
+    expect(r.error).toContain("cannot read");
+    expect(r.error).not.toContain("JSON");
+  });
+
   it("leaves braces that are not placeholders alone", () => {
     writeConfig({ version: 1, checks: [{ ...check, command: ["node", "-e", "const o = {}; process.exit(0)"] }] });
     expect(load().ok).toBe(true);
@@ -102,7 +109,7 @@ describe("entityContext", () => {
     const c = createCampaign(board(), { name: "Alpha" });
     const m = createMission(board(), c.id, { title: "M3 - Auth" });
     const t = createTask(board(), m.id, { name: "T3.1 - Login" });
-    expect(ctx(join(board(), t.folderPath), "task", "T3.1 - Login")).toEqual({ campaign: c.folderPath.split("/").pop(), mission: "M3", ref: "T3.1", kind: "task" });
+    expect(ctx(join(board(), t.folderPath), "task", "T3.1 - Login")).toEqual({ campaign: c.folderPath.split("/").pop(), mission: "M3", ref: "T3.1", kind: "task", title: "T3.1 - Login" });
   });
 
   it("gives a bug under a mission that mission", () => {
@@ -115,13 +122,21 @@ describe("entityContext", () => {
   it("gives a bug filed directly under a campaign no mission", () => {
     const c = createCampaign(board(), { name: "Alpha" });
     const b = createBug(board(), { campaignId: c.id }, { title: "B1: Notes wiped" });
-    expect(ctx(join(board(), b.folderPath), "bug", "B1: Notes wiped")).toEqual({ campaign: c.folderPath.split("/").pop(), mission: null, ref: "B1", kind: "bug" });
+    expect(ctx(join(board(), b.folderPath), "bug", "B1: Notes wiped")).toEqual({ campaign: c.folderPath.split("/").pop(), mission: null, ref: "B1", kind: "bug", title: "B1: Notes wiped" });
   });
 
   it("gives a mission its own ref as both mission and ref", () => {
     const c = createCampaign(board(), { name: "Alpha" });
     const m = createMission(board(), c.id, { title: "M3 - Auth" });
     expect(ctx(join(board(), m.folderPath), "mission", "M3 - Auth")).toMatchObject({ mission: "M3", ref: "M3" });
+  });
+
+  it("throws, naming the file, when a mission file above the entity cannot be read", () => {
+    const dir = join(board(), "alpha", "missions", "m2-x", "tasks", "t2-1-y");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(board(), "alpha", "missions", "m2-x", "mission.yaml"), "name: [unclosed\n");
+    const r = inChild("try { return sc.entityContext(arg.dir, 'task', 'T2.1 - Y'); } catch (e) { return { error: String(e.message), file: e.file ?? null }; }", { dir });
+    expect(r.file).toBe(join(board(), "alpha", "missions", "m2-x", "mission.yaml"));
   });
 
   it("falls back to the folder name when the title has no ref", () => {
@@ -171,7 +186,7 @@ describe("runStartChecks", () => {
   it("passes on exit 0, running node as process.execPath in the workspace root with the limits", () => {
     const r = runFake({ checks: [plan()], answers: [{ status: 0, stdout: "PLAN-CHECK ok r1 T3.1\n", stderr: "" }] });
     expect(r.results).toEqual([{ name: "delivery plan", outcome: "pass", code: 0, output: "PLAN-CHECK ok r1 T3.1" }]);
-    expect(r.calls).toEqual([{ file: r.execPath, args: ["d.mjs", "plan", "check", "alpha", "T3.1"], cwd: root, timeout: 30000, maxBuffer: 65536 }]);
+    expect(r.calls).toEqual([{ file: r.execPath, args: ["d.mjs", "plan", "check", "alpha", "T3.1"], cwd: root, timeout: 30000, maxBuffer: 8 * 1024 * 1024 }]);
   });
 
   it("warns on an exit listed in warnExitCodes", () => {
@@ -192,14 +207,36 @@ describe("runStartChecks", () => {
 
   it("fails a program that cannot start, naming it", () => {
     const r = runFake({ checks: [{ ...plan(), command: ["delivery-cli", "x"] }], answers: [{ status: null, stdout: "", stderr: "", error: { code: "ENOENT" } }] });
-    expect(r.results[0]).toMatchObject({ outcome: "fail", code: null });
-    expect(r.results[0].output).toContain("delivery-cli");
+    expect(r.results[0]).toMatchObject({ outcome: "fail", code: null, output: 'cannot run "delivery-cli": not found' });
   });
 
-  it("fails a check whose output overflows the buffer", () => {
+  it("fails a check whose output overflows the spawn buffer", () => {
     const r = runFake({ checks: [plan()], answers: [{ status: null, stdout: "x", stderr: "", error: { code: "ENOBUFS" } }] });
     expect(r.results[0].outcome).toBe("fail");
-    expect(r.results[0].output).toContain("65536");
+    expect(r.results[0].output).toContain("8388608");
+  });
+
+  it("fails a check killed by a signal", () => {
+    const r = runFake({ checks: [plan()], answers: [{ status: null, signal: "SIGKILL", stdout: "", stderr: "" }] });
+    expect(r.results[0]).toMatchObject({ outcome: "fail", code: null, output: 'cannot run "node": killed by SIGKILL' });
+  });
+
+  it("keeps the first 64 KiB of a long output and still reads the exit code", () => {
+    const r = runFake({ checks: [plan()], answers: [{ status: 0, stdout: "y".repeat(200000), stderr: "" }] });
+    expect(r.results[0]).toMatchObject({ outcome: "pass", code: 0 });
+    expect(r.results[0].output.length).toBe(65536);
+  });
+
+  it("refuses at exactly the budget, and a timeout under budget pressure names the shrunk limit", () => {
+    const r = runFake({
+      checks: [plan(), { ...plan(), name: "second" }, { ...plan(), name: "third" }],
+      step: 20000,
+      answers: [{ status: 0, stdout: "", stderr: "" }, { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } }],
+    });
+    // now(): 0 at start, 20000 before check 1, 40000 before check 2 (20000 left), 60000 before check 3 (0 left).
+    expect(r.results[1]).toMatchObject({ outcome: "fail", output: "timed out after 20000 ms" });
+    expect(r.results[2]).toMatchObject({ outcome: "fail", output: "not run: the 60-second start-check budget was used" });
+    expect(r.calls).toHaveLength(2);
   });
 
   it("does not run a check once the 60-second budget is used, and shrinks the last timeout to what is left", () => {
@@ -228,6 +265,16 @@ describe("runStartChecks", () => {
       answers: [{ status: 0, stdout: "", stderr: "" }],
     });
     expect(r.calls[0].args).toEqual(["d.mjs", "check", "alpha"]);
+  });
+
+  it("drops only the last argument: an empty placeholder before a dropped one still fails", () => {
+    const r = runFake({
+      checks: [{ ...plan(), command: ["node", "d.mjs", "plan", "check", "{campaign}", "{ref}"] }],
+      vars: { campaign: null, mission: null, ref: null, kind: "task", title: "Fix login" },
+      answers: [],
+    });
+    expect(r.calls).toEqual([]);
+    expect(r.results[0]).toMatchObject({ outcome: "fail", output: "{campaign} has no value for Fix login" });
   });
 
   it("fails, without running, when an empty placeholder sits before a kept argument", () => {

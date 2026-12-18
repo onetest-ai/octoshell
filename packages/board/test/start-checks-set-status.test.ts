@@ -12,12 +12,13 @@ import { dumpEntity, loadEntity, type EntityKind } from "../src/entity-schema.js
 
 const SET_STATUS = resolve(__dirname, "../../../apps/vscode-extension/resources/octobots-pack/skill/mission-planner/scripts/set-status.js");
 
-const STUB = `import { appendFileSync } from "node:fs";
+const STUB = `import { appendFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const [exit, line, ...rest] = process.argv.slice(2);
 appendFileSync(join(dirname(fileURLToPath(import.meta.url)), "calls.jsonl"), JSON.stringify({ args: rest, cwd: process.cwd() }) + "\\n");
 if (exit === "edit") { appendFileSync(rest[0], "# edited by the check\\n"); process.exit(0); }
+if (exit === "delete") { rmSync(rest[0]); process.exit(0); }
 console.log(line);
 process.exit(Number(exit));
 `;
@@ -233,6 +234,34 @@ describe("set-status.js start checks", () => {
     expect(loadEntity(text).status).not.toBe("executing");
   });
 
+  it("exits 2, never 1, when a check deleted the entity file", () => {
+    const { taskDir } = taskBoard();
+    config(project, [{ exit: "delete", args: [yamlOf(taskDir, "task")] }]);
+    const r = setStatus(taskDir, "T3.1 - Login", "executing");
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("changed while the start checks ran; re-run");
+    expect(existsSync(yamlOf(taskDir, "task"))).toBe(false);
+  });
+
+  it("exits 2 naming the file when the mission above a task cannot be read", () => {
+    const { taskDir, missionDir } = taskBoard();
+    config(project, [{ exit: 0 }]);
+    writeFileSync(yamlOf(missionDir, "mission"), "name: [unclosed\n");
+    const r = setStatus(taskDir, "T3.1 - Login", "executing");
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(yamlOf(missionDir, "mission"));
+    expect(calls()).toEqual([]);
+  });
+
+  it("names the title when a task with no ref has a placeholder with no value", () => {
+    const { missionId } = taskBoard();
+    const t = createTask(board, missionId, { name: "Fix login" });
+    config(project, [{ exit: 0, args: ["{ref}", "{campaign}"] }]);
+    const r = setStatus(join(board, t.folderPath), "Fix login", "executing");
+    expect(r.status).toBe(3);
+    expect(r.stderr).toContain("{ref} has no value for Fix login");
+  });
+
   it("uses the entity's own checkout's config and cwd, whatever the caller's folder", () => {
     const other = makeProject();
     try {
@@ -247,4 +276,26 @@ describe("set-status.js start checks", () => {
       rmSync(other, { recursive: true, force: true });
     }
   });
+});
+
+// delivery-monitor's documented `plan check` exits (sdlc-skills 0.3.9): 0 ok, 2 usage or damaged plan,
+// 3 no open plan, 4 plan open but the ref is not an item. Pinned against a stub so octoshell's tests
+// never depend on that repo; a consumer that only warns on 4 lists it in warnExitCodes.
+describe("contract: delivery-monitor plan check exits (stub)", () => {
+  const cases: Array<[number, number[], "start" | "refuse" | "warn"]> = [
+    [0, [], "start"],
+    [2, [4], "refuse"],
+    [3, [4], "refuse"],
+    [4, [], "refuse"],
+    [4, [4], "warn"],
+  ];
+  for (const [exit, warn, expected] of cases) {
+    it(`exit ${exit} with warnExitCodes ${JSON.stringify(warn)} → ${expected}`, () => {
+      const { taskDir } = taskBoard();
+      config(project, [{ exit, warn, line: `PLAN-CHECK exit-${exit}` }]);
+      const r = setStatus(taskDir, "T3.1 - Login", "executing");
+      expect(r.status).toBe(expected === "refuse" ? 3 : 0);
+      expect(r.stderr.includes("warning: start check")).toBe(expected === "warn");
+    });
+  }
 });

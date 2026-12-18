@@ -649,10 +649,24 @@ describe("start checks (startGuarded)", () => {
 
   it("refusal then cancel returns the stored status of each kind and retries nothing", async () => {
     const { b, t, bug, m, c, startGuarded } = started([{ ok: false, message: "no" }, { ok: false, message: "no" }, { ok: false, message: "no" }], false);
-    expect(await dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never)).toEqual({ ok: true, status: b.getTask(t.id)!.status });
-    expect(await dispatch("bug:setStatus", { bugId: bug.id, status: "executing" }, c as never)).toEqual({ ok: true, status: b.getBug(bug.id)!.status });
-    expect(await dispatch("mission:setStatus", { missionId: m.id, status: "executing" }, c as never)).toEqual({ ok: true, status: b.getMission(m.id)!.status });
+    // Distinct stored statuses, so returning another kind's status cannot pass.
+    b.setStatus("task", t.id, "awaitingApproval");
+    b.setStatus("bug", bug.id, "failed");
+    b.setStatus("mission", m.id, "cancelled");
+    expect(await dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never)).toEqual({ ok: true, status: "awaitingApproval" });
+    expect(await dispatch("bug:setStatus", { bugId: bug.id, status: "executing" }, c as never)).toEqual({ ok: true, status: "failed" });
+    expect(await dispatch("mission:setStatus", { missionId: m.id, status: "executing" }, c as never)).toEqual({ ok: true, status: "cancelled" });
     expect(startGuarded).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads startGuarded once: a getter that changes mid-call does not break the confirmed retry", async () => {
+    const { t, c: base, startGuarded } = started([{ ok: false, message: "no" }, { ok: true, warnings: ["warning: again"] }], true);
+    let reads = 0;
+    const c = Object.defineProperty({ ...base }, "startGuarded", { get: () => (reads++ === 0 ? startGuarded : undefined) });
+    await dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never);
+    expect(reads).toBe(1);
+    expect(startGuarded).toHaveBeenCalledTimes(2);
+    expect(base.dialog.warn).toHaveBeenCalledWith("warning: again");
   });
 
   it("a second refusal after confirm is an error", async () => {

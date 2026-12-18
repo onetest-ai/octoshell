@@ -315,8 +315,10 @@ else {
         }
       }
     }
-    const runsChecks = setStatusText === null || /start-checks\.mjs/.test(setStatusText);
-    if (!runsChecks) {
+    const runsChecks = setStatusText !== null && /start-checks\.mjs/.test(setStatusText);
+    if (setStatusText === null) {
+      warn("start-checks", "this workspace's set-status.js is missing or unreadable: agents start work unchecked, only the status dropdown checks", 'run "Octobots: Install Octobots Pack"');
+    } else if (!runsChecks) {
       warn("start-checks", "this workspace's set-status.js does not run start checks: agents start work unchecked, only the status dropdown checks", "reconcile set-status.js (octobots-doctor skill), then reinstall the pack");
     }
     if (!missing && runsChecks) ok("start-checks", `${config.checks.length} start check(s) declared in .octobots/start-checks.json`);

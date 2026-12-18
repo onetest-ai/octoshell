@@ -5,8 +5,9 @@
 // The board owns WHEN to ask; the configured tool owns WHAT the answer is. Each check is an argv list
 // run without a shell, in the entity's own checkout, with its exit code read as:
 //   0 = pass, an exit listed in warnExitCodes = warn (the move goes ahead), anything else = fail.
-// A timeout, a program that cannot start, too much output, or a placeholder with no value also fail:
-// a check that cannot run proves nothing.
+// A timeout, a program that cannot start, more output than the spawn buffer holds (8 MiB), or a
+// placeholder with no value also fail: a check that cannot run proves nothing. Output is kept to its
+// first 64 KiB.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
@@ -16,6 +17,8 @@ export const START_CHECKS_PATH = join(".octobots", "start-checks.json");
 export const CHECK_TIMEOUT_MS = 30000;
 export const BUDGET_MS = 60000;
 export const MAX_OUTPUT_BYTES = 65536;
+/** What spawnSync may buffer before it kills the check; past it, the exit code is lost, so it fails. */
+export const SPAWN_BUFFER_BYTES = 8 * 1024 * 1024;
 export const REFUSAL_LINES = 20;
 export const RECORD_LINE_MAX = 200;
 export const OVERRIDE_HEADING = "Start check overridden";
@@ -35,9 +38,15 @@ export function loadStartChecks(root) {
   const file = join(root, START_CHECKS_PATH);
   if (!existsSync(file)) return null;
   const bad = (problem) => Object.assign(new Error(`${file}: ${problem}`), { file });
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    throw bad(`cannot read (${String(e?.code ?? e?.message ?? e)})`);
+  }
   let raw;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
+    raw = JSON.parse(text);
   } catch (e) {
     throw bad(`not valid JSON (${String(e?.message ?? e).split("\n")[0]})`);
   }
@@ -74,28 +83,22 @@ export function loadStartChecks(root) {
  * The placeholder values for the entity in `dir`, from the board's folders (never the caller's cwd):
  * the nearest campaign folder's name, the nearest mission's ref at or above the entity, and the
  * entity's own ref (title prefix first, then folder name). A value that cannot be found is null.
+ * `title` is not a placeholder; it names the entity in a "has no value" failure. A mission file above
+ * the entity that cannot be read throws (with `.file`), rather than quietly leaving `{mission}` empty.
  */
 export function entityContext(dir, kind, title) {
   let campaign = null;
   let mission = null;
   for (let d = resolve(dir); d !== parse(d).root && basename(d) !== ".octobots"; d = dirname(d)) {
     if (mission === null && resolveEntityFile(d, ["mission"])) {
-      mission = entityRef("mission", d === resolve(dir) ? title : safeName(d, "mission"), d);
+      mission = entityRef("mission", d === resolve(dir) ? title : entityName(d, "mission"), d);
     }
     if (resolveEntityFile(d, ["campaign"])) {
       campaign = basename(d);
       break;
     }
   }
-  return { campaign, mission, ref: entityRef(kind, title, dir), kind };
-}
-
-function safeName(dir, kind) {
-  try {
-    return entityName(dir, kind);
-  } catch {
-    return "";
-  }
+  return { campaign, mission, ref: entityRef(kind, title, dir), kind, title };
 }
 
 /**
@@ -116,8 +119,9 @@ function entityRef(kind, title, dir) {
 /**
  * Fill a check's argv. Each placeholder is replaced once, inside the config's own argument (a value
  * containing `{campaign}` is never substituted again). An argument whose placeholder has no value is
- * dropped when it is a whole trailing argument or a whole `--<name>={x}` argument; anywhere else the
- * check cannot run: `{ error }`.
+ * dropped when it is the whole LAST argument or a whole `--<name>={x}` argument; anywhere else (an
+ * empty one before it included) the check cannot run: `{ error }`. Dropping more than the last would
+ * shift the meaning of the arguments before it.
  */
 function fillCommand(command, vars) {
   const label = vars.ref ?? vars.title ?? "this entity";
@@ -129,7 +133,7 @@ function fillCommand(command, vars) {
     }
     return { value: arg.replace(PLACEHOLDER_RE, (_, n) => String(vars[n])) };
   });
-  while (args.length && args.at(-1).whole) args.pop();
+  if (args.length && args.at(-1).whole) args.pop();
   const kept = [];
   for (const a of args) {
     if (a.option) continue;
@@ -175,13 +179,13 @@ export function runStartChecks({ root, kind, vars, checks, run = defaultRun, now
     }
     const [program, ...args] = filled.argv;
     const timeout = Math.min(CHECK_TIMEOUT_MS, left);
-    const r = run(programFor(program, root), args, { cwd: root, timeout, maxBuffer: MAX_OUTPUT_BYTES, env: process.env });
-    const output = clean(`${r.stdout ?? ""}${r.stdout && r.stderr ? "\n" : ""}${r.stderr ?? ""}`);
+    const r = run(programFor(program, root), args, { cwd: root, timeout, maxBuffer: SPAWN_BUFFER_BYTES, env: process.env });
+    const output = clean(`${r.stdout ?? ""}${r.stdout && r.stderr ? "\n" : ""}${r.stderr ?? ""}`).slice(0, MAX_OUTPUT_BYTES);
     const code = r.error?.code;
     if (code === "ETIMEDOUT") {
       results.push({ name: check.name, outcome: "fail", code: null, output: [`timed out after ${timeout} ms`, output].filter(Boolean).join("\n") });
     } else if (code === "ENOBUFS") {
-      results.push({ name: check.name, outcome: "fail", code: null, output: [`output exceeded ${MAX_OUTPUT_BYTES} bytes`, output].filter(Boolean).join("\n") });
+      results.push({ name: check.name, outcome: "fail", code: null, output: [`output exceeded ${SPAWN_BUFFER_BYTES} bytes`, output].filter(Boolean).join("\n") });
     } else if (r.error || r.status === null || r.status === undefined) {
       const why = code === "ENOENT" ? "not found" : String(code ?? r.error?.message ?? (r.signal ? `killed by ${r.signal}` : "no exit status"));
       results.push({ name: check.name, outcome: "fail", code: null, output: [`cannot run "${program}": ${why}`, output].filter(Boolean).join("\n") });

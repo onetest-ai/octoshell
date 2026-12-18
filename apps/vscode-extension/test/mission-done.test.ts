@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BoardHost } from "../src/host/board-host.js";
-import { runMissionDone, runSetStatusScript, startChecksConfigured, startGuard, missionGuardApplies } from "../src/host/mission-done.js";
+import { hostScriptOpts, runMissionDone, runSetStatusScript, startChecksConfigured, startGuard, missionGuardApplies } from "../src/host/mission-done.js";
 import { mkdtempClean } from "./fixtures/tmpdir.js";
 
 const scriptPath = resolve(__dirname, "../resources/octobots-pack/skill/mission-planner/scripts/set-status.js");
@@ -182,5 +182,58 @@ describe("startGuard (the dropdown's start-check entry)", () => {
     const guard = startGuard({ ...opts, isTrusted: () => true })!;
     expect(await guard("task", task.id, "executing")).toEqual({ ok: true, warnings: [] });
     expect(board.getTask(task.id)?.status).toBe("executing");
+  });
+});
+
+describe("start checks through the real script, every kind", () => {
+  const failing = (kinds: string[]) =>
+    JSON.stringify({ version: 1, checks: [{ name: "plan", kinds, command: ["node", "-e", 'console.log("PLAN-CHECK no-plan x"); process.exit(3)'] }] });
+
+  it("a bug start refuses, then starts with force and records the override", async () => {
+    const { opts, repoRoot, board, mission } = setup();
+    const bug = board.createBug({ missionId: mission.id, title: "B1 - Crash" });
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), failing(["bug"]));
+    const refused = await runSetStatusScript(opts, "bug", bug.id, "executing");
+    expect(refused.ok).toBe(false);
+    expect(await runSetStatusScript(opts, "bug", bug.id, "executing", "why")).toEqual({ ok: true, warnings: [] });
+    expect(board.getBug(bug.id)?.status).toBe("executing");
+    expect(readFileSync(join(board.artifactsRoot, board.getBug(bug.id)!.folderPath, "bug.yaml"), "utf8")).toContain("## Start check overridden");
+  });
+
+  it("a mission with no review and a failing check: one refusal names both; force records both", async () => {
+    const { opts, repoRoot, board, mission } = setup();
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), failing(["mission"]));
+    const refused = await runSetStatusScript(opts, "mission", mission.id, "executing");
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.message).toContain("no plan review is recorded");
+      expect(refused.message).toContain("PLAN-CHECK no-plan x");
+    }
+    expect((await runSetStatusScript(opts, "mission", mission.id, "executing", "both")).ok).toBe(true);
+    const notes = board.getMission(mission.id)?.notes ?? "";
+    expect(notes).toContain("## Plan review overridden");
+    expect(notes).toContain("## Start check overridden");
+    expect(board.getMission(mission.id)?.status).toBe("executing");
+  });
+
+  it("a script that outlives its limit rejects saying it timed out", async () => {
+    const { opts, board, mission, repoRoot } = setup();
+    const task = board.createTask({ missionId: mission.id, name: "T1.1 - Login" });
+    const hang = join(repoRoot, "hang.mjs");
+    writeFileSync(hang, "setInterval(() => {}, 1 << 30);\n");
+    await expect(runSetStatusScript({ ...opts, scriptPath: hang }, "task", task.id, "executing", undefined, 300)).rejects.toThrow(
+      /^set-status\.js timed out after 300 ms/,
+    );
+  });
+});
+
+describe("hostScriptOpts (how the extension runs the bundled script)", () => {
+  it("runs the bundled script with the editor's own Node in Node mode, without touching process.env", () => {
+    const { board, repoRoot } = setup();
+    const o = hostScriptOpts(board, repoRoot, "/ext/set-status.js");
+    expect(o).toMatchObject({ board, workspaceFolderPath: repoRoot, scriptPath: "/ext/set-status.js", nodePath: process.execPath });
+    expect(o.env.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(o.env.PATH).toBe(process.env.PATH);
+    expect(process.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
   });
 });

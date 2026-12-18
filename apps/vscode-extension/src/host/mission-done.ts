@@ -37,9 +37,10 @@ export type SetStatusScriptResult = { ok: true; warnings: string[] } | { ok: fal
 
 /**
  * Set a mission's, task's or bug's status through the pack's set-status.js, so its guards (plan review,
- * start checks, the mission done gate) apply exactly as they do for agents. Exit 3 is a refusal; any
- * other failure (exit 2: a malformed start-checks.json, or a file changed under the checks) rejects with
- * the script's output. `warnings` are the script's `warning:` lines on success.
+ * start checks, the mission done gate) apply exactly as they do for agents. Exit 3 is a refusal. Any
+ * other exit, or the script being killed at `timeoutMs`, rejects with the script's output (for example
+ * exit 2: a malformed start-checks.json, or a file changed under the checks). `warnings` are the
+ * script's `warning:` lines on success.
  */
 export function runSetStatusScript(
   opts: MissionDoneOpts,
@@ -70,11 +71,22 @@ export function runSetStatusScript(
         resolvePromise({ ok: true, warnings: stderr.split("\n").filter((l) => l.startsWith("warning:")) });
       } else if ((err as { code?: unknown }).code === 3) {
         resolvePromise({ ok: false, message: output });
+      } else if ((err as { killed?: boolean }).killed) {
+        // Killed at its limit: say so first; any output (say, a plan-review line) is only context.
+        reject(new Error([`set-status.js timed out after ${timeoutMs} ms`, output.trim()].filter(Boolean).join("\n")));
       } else {
         reject(new Error(output.trim() || err.message));
       }
     });
   });
+}
+
+/**
+ * How the extension runs a bundled pack script: with the editor's own runtime in Node mode
+ * (`ELECTRON_RUN_AS_NODE=1`), so no `node` on PATH is needed. The environment is copied, never mutated.
+ */
+export function hostScriptOpts(board: BoardHost, workspaceFolderPath: string, scriptPath: string): MissionDoneOpts {
+  return { board, workspaceFolderPath, scriptPath, nodePath: process.execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } };
 }
 
 /**

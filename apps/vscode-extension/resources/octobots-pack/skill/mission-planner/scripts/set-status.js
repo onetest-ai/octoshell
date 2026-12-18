@@ -33,8 +33,9 @@ import { worklogFile, worklogProjectDir } from "./worklog-path.mjs";
 // (`.octobots/start-checks.json` in the entity's own checkout; start-checks.mjs). No file, no checks.
 // A failing check refuses with exit 3 and its output; an exit the config lists in warnExitCodes only
 // prints `warning: start check ...` on stderr. A mission start runs plan review AND start checks, then
-// refuses once listing every failure, so one `--force=<reason>` overrides exactly what it was shown and
-// records `## Plan review overridden (...)` and/or `## Start check overridden (<ISO>)`. If a check
+// refuses once listing every failure, so one `--force=<reason>` answers all of them. A forced run
+// re-runs the checks and records `## Plan review overridden (...)` and/or `## Start check overridden
+// (<ISO>)` for whatever fails then. If a check
 // changed the entity's file meanwhile, nothing is written (exit 2): re-run. No other move is gated.
 // Exit codes: 1 = no such entity, 2 = usage, an entity file that cannot be read, done checks that
 // cannot run, a malformed start-checks.json, or an entity file changed while start checks ran (--force
@@ -63,7 +64,8 @@ const title = (rawTitle ?? "").trim();
 const state = stateParts.join(" ").trim();
 if (!arg || !title || !state) {
   console.error('usage: set-status.js <parent-dir|entity.yaml> "<entity title>" <state> [--force=<reason>]');
-  console.error("  a mission moves to done only when the completion gate is recorded green and current (--force=<reason> overrides)");
+  console.error("  guarded moves (a mission start without a plan review, a start whose start checks fail, a mission done");
+  console.error("  without a green current completion gate) refuse with exit 3; --force=<reason> overrides and is recorded");
   console.error("  state: draft | active | executing | awaiting approval | done | failed | cancelled");
   process.exit(2);
 }
@@ -167,7 +169,15 @@ if (match.kind === "mission" && mapped === "executing") {
 }
 let startResults = [];
 if (startConfig) {
-  startResults = runStartChecks({ root: startRoot, kind: match.kind, vars: entityContext(match.dir, match.kind, title), checks: startConfig.checks });
+  // A mission file above the entity that cannot be read must not quietly blank {mission}: exit 2.
+  let vars;
+  try {
+    vars = entityContext(match.dir, match.kind, title);
+  } catch (e) {
+    console.error(`set-status: cannot read ${e?.file ?? `the board above ${match.dir}`}: ${String(e?.message ?? e).split("\n")[0]}`);
+    process.exit(2);
+  }
+  startResults = runStartChecks({ root: startRoot, kind: match.kind, vars, checks: startConfig.checks });
   for (const w of warningLines(startResults)) console.error(w);
 }
 const startFailed = startResults.filter((r) => r.outcome === "fail");
@@ -206,7 +216,7 @@ if (match.kind === "mission" && mapped === "done") {
 }
 fields.status = mapped;
 // A check may itself edit the board (a hook, a sync). Never overwrite what changed while checks ran.
-if (startResults.length && !readFileSync(resolved.file).equals(bytesBefore)) {
+if (startResults.length && !sameBytes(resolved.file, bytesBefore)) {
   console.error(`set-status: ${resolved.file} changed while the start checks ran; re-run`);
   process.exit(2);
 }
@@ -251,6 +261,15 @@ function recordWorklog() {
     appendFileSync(file, JSON.stringify({ session_id: session, ...target, state: requested, branch, at: new Date().toISOString() }) + "\n");
   } catch {
     // Never fail the status change over analytics.
+  }
+}
+
+/** True when `file` still holds exactly `bytes`; a file that is gone or unreadable has changed. */
+function sameBytes(file, bytes) {
+  try {
+    return readFileSync(file).equals(bytes);
+  } catch {
+    return false;
   }
 }
 

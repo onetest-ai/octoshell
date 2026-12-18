@@ -362,7 +362,8 @@ Then run `validate.js` on the entity.
 
 `set-status.js` and the extension's status dropdown refuse to start a mission (a move into
 `executing`, which `active` maps to) until such a record exists, with exit code 3 from the script
-and a confirm dialog in the dropdown. To start without a review, run
+and a confirm dialog in the dropdown (with start checks configured, the refusal comes from
+`set-status.js` and lists both; see *Start checks* below). To start without a review, run
 `set-status.js ... --force=<reason>`; the reason is appended to the mission notes under
 `## Plan review overridden (<date>)`, so the bypass stays on the board.
 
@@ -392,15 +393,17 @@ installed, "a task starts only when the campaign has an open delivery plan that 
   Node running `set-status.js`; a path is relative to the workspace root. On Windows use `node <script>`
   or an `.exe`, never a `.cmd`.
 - Placeholders: `{campaign}` (the campaign folder name), `{mission}` (`M3`), `{ref}` (`T3.1`, `M3`,
-  `B5.1`; title prefix first, then folder name) and `{kind}`. An empty one is dropped when it is the
-  last argument or a whole `--name={x}` argument; anywhere else the check fails.
+  `B5.1`; title prefix first, then folder name) and `{kind}`. An empty one is dropped only when it is
+  the whole last argument (`{x}`) or a whole `--name={x}` argument; anywhere else, including just
+  before a dropped one, the check fails.
 - Exit 0 passes. An exit listed in `warnExitCodes` prints `warning: start check ...` and the move goes
-  ahead. Anything else refuses (exit 3) with the check's output: another code, a timeout (30 seconds a
-  check, 60 for all of a move's checks), a program that cannot start, or more than 64 KiB of output.
+  ahead. Anything else refuses (exit 3) with the check's output (its first 64 KiB): another code, a
+  timeout (30 seconds a check, 60 for all of a move's checks), a program that cannot start, or more
+  than 8 MiB of output.
 - To start anyway: `--force=<reason>`, recorded in the entity's notes as
   `## Start check overridden (<ISO>)`, the reason, and one `Failed: <check>: <first line>` per failure.
   A mission start reports a missing plan review and failing checks in one refusal; one `--force`
-  records both overrides.
+  re-runs the checks and records an override for each guard that fails then.
 - A malformed file, or an entity file a check changed while it ran, exits 2 and `--force` does not
   skip it. `doctor.js` reports a malformed file, a script a check names that is missing, and a
   workspace `set-status.js` too old to run the checks.
