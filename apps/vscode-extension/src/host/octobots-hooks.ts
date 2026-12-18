@@ -24,9 +24,12 @@ function readJson(path: string): Record<string, unknown> {
     throw err; // malformed JSON — do not silently discard the user's settings
   }
 }
+/** Writes `value` as 2-space JSON, unless the file already holds exactly that text (no churn, no mtime change). */
 function writeJson(path: string, value: unknown): void {
+  const text = JSON.stringify(value, null, 2) + "\n";
+  try { if (readFileSync(path, "utf8") === text) return; } catch { /* absent: write below */ }
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(value, null, 2) + "\n", "utf8");
+  writeFileSync(path, text, "utf8");
 }
 
 type HookEntry = { matcher?: string; hooks: { type: string; command: string; async?: boolean }[]; _octobots?: number };
@@ -149,11 +152,16 @@ export function registerClaudeHook(repoRoot: string, version: number, keepMissio
   const settings = readJson(path);
   const hooks = (settings.hooks ??= {}) as Record<string, HookEntry[]>;
   for (const event of CLAUDE_EVENTS) {
-    const arr = (hooks[event] ?? []).filter((e) => !isOurs(e)); // drop our prior entries, marked or not
-    arr.push(...claudeEntries(event, version));
-    const gate = keepMissionGate && event === "PostToolUse" ? (hooks[event] ?? []).find(runsRetired) : undefined;
-    if (gate) arr.push({ ...gate, hooks: gate.hooks.filter(isRetired), _octobots: version });
-    hooks[event] = arr;
+    const prior = hooks[event] ?? [];
+    const ours = claudeEntries(event, version);
+    const gate = keepMissionGate && event === "PostToolUse" ? prior.find(runsRetired) : undefined;
+    if (gate) ours.push({ ...gate, hooks: gate.hooks.filter(isRetired), _octobots: version });
+    // Our prior entries (marked or not) are replaced where the first of them stood, so another tool's
+    // hook keeps its place relative to ours and a re-install changes nothing; with none, ours go last.
+    const at = prior.findIndex(isOurs);
+    const others = prior.filter((e) => !isOurs(e));
+    const othersBefore = at === -1 ? others.length : prior.slice(0, at).filter((e) => !isOurs(e)).length;
+    hooks[event] = [...others.slice(0, othersBefore), ...ours, ...others.slice(othersBefore)];
   }
   dropOursFrom(hooks, RETIRED_CLAUDE_EVENTS);
   writeJson(path, settings);

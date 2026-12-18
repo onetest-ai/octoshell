@@ -32,6 +32,33 @@ describe("octobots-hooks: primer copy", () => {
 });
 
 describe("octobots-hooks: Claude registration", () => {
+  it("a re-install keeps every entry in place: ours stay where they were among other tools' hooks, and the file is unchanged", () => {
+    const repo = freshRepo();
+    registerClaudeHook(repo, 9);
+    const file = join(repo, ".claude", "settings.json");
+    const s = JSON.parse(readFileSync(file, "utf8"));
+    // Another tool's hooks after ours, and a key the user put after "hooks".
+    s.hooks.PostToolUse.push({ matcher: "Edit", hooks: [{ type: "command", command: "./other-tool/post.sh" }] });
+    s.hooks.SessionStart.push({ hooks: [{ type: "command", command: "./other-tool/start.sh" }] });
+    s.permissions = { allow: ["Bash(ls)"] };
+    const before = JSON.stringify(s, null, 2) + "\n";
+    writeFileSync(file, before);
+    registerClaudeHook(repo, 9);
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it("an upgrade rewrites our entries where they stood, before another tool's hook that followed them", () => {
+    const repo = freshRepo();
+    registerClaudeHook(repo, 8);
+    const file = join(repo, ".claude", "settings.json");
+    const s = JSON.parse(readFileSync(file, "utf8"));
+    s.hooks.PostToolUse.push({ matcher: "Edit", hooks: [{ type: "command", command: "./other-tool/post.sh" }] });
+    writeFileSync(file, JSON.stringify(s, null, 2) + "\n");
+    registerClaudeHook(repo, 9);
+    const post = JSON.parse(readFileSync(file, "utf8")).hooks.PostToolUse as Array<{ _octobots?: number; hooks: Array<{ command: string }> }>;
+    expect(post.map((e) => e._octobots ?? e.hooks[0]!.command)).toEqual([9, "./other-tool/post.sh"]);
+  });
+
   it("creates settings.json with a SessionStart entry tagged _octobots and no PreCompact entry", () => {
     const repo = freshRepo();
     registerClaudeHook(repo, 9);
