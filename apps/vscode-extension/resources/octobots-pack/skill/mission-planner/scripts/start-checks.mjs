@@ -6,8 +6,8 @@
 // run without a shell, in the entity's own checkout, with its exit code read as:
 //   0 = pass, an exit listed in warnExitCodes = warn (the move goes ahead), anything else = fail.
 // A timeout, a program that cannot start, more output than the spawn buffer holds (8 MiB), or a
-// placeholder with no value also fail: a check that cannot run proves nothing. Output is kept to its
-// first 64 KiB.
+// placeholder with no value (never dropped: that would widen the check) also fail: a check that
+// cannot run proves nothing. Output is kept to its first 64 KiB.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
@@ -24,7 +24,7 @@ export const RECORD_LINE_MAX = 200;
 export const OVERRIDE_HEADING = "Start check overridden";
 
 const KINDS = ["task", "bug", "mission"];
-const PLACEHOLDERS = ["campaign", "mission", "ref", "kind"];
+const PLACEHOLDERS = ["campaign", "mission", "ref", "kind", "folder"];
 const PLACEHOLDER_RE = /\{([A-Za-z_]+)\}/g;
 // CSI sequences (colours, cursor moves) and OSC sequences (titles, links).
 const ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
@@ -82,7 +82,8 @@ export function loadStartChecks(root) {
 /**
  * The placeholder values for the entity in `dir`, from the board's folders (never the caller's cwd):
  * the nearest campaign folder's name, the nearest mission's ref at or above the entity, and the
- * entity's own ref (title prefix first, then folder name). A value that cannot be found is null.
+ * entity's own ref (title prefix first, then folder name), and the entity's own folder name. A value
+ * that cannot be found is null.
  * `title` is not a placeholder; it names the entity in a "has no value" failure. A mission file above
  * the entity that cannot be read throws (with `.file`), rather than quietly leaving `{mission}` empty.
  */
@@ -98,7 +99,7 @@ export function entityContext(dir, kind, title) {
       break;
     }
   }
-  return { campaign, mission, ref: entityRef(kind, title, dir), kind, title };
+  return { campaign, mission, ref: entityRef(kind, title, dir), kind, title, folder: basename(resolve(dir)) };
 }
 
 /**
@@ -118,29 +119,20 @@ function entityRef(kind, title, dir) {
 
 /**
  * Fill a check's argv. Each placeholder is replaced once, inside the config's own argument (a value
- * containing `{campaign}` is never substituted again). An argument whose placeholder has no value is
- * dropped when it is the whole LAST argument or a whole `--<name>={x}` argument; anywhere else (an
- * empty one before it included) the check cannot run: `{ error }`. Dropping more than the last would
- * shift the meaning of the arguments before it.
+ * containing `{campaign}` is never substituted again). A placeholder with no value means the check
+ * cannot ask what it was configured to ask, so it fails without running: `{ error }`. No argument is
+ * ever dropped, because that would quietly widen the check (say, from "is this item planned?" to "is
+ * anything planned?"). A workspace that wants the wider check declares it as its own check.
  */
 function fillCommand(command, vars) {
   const label = vars.ref ?? vars.title ?? "this entity";
-  const args = command.map((arg) => {
+  const argv = [];
+  for (const arg of command) {
     const empty = [...arg.matchAll(PLACEHOLDER_RE)].map((m) => m[1]).find((n) => vars[n] === null || vars[n] === undefined || vars[n] === "");
-    if (empty) {
-      const option = new RegExp(`^--[\\w-]+=\\{${empty}\\}$`).test(arg);
-      return { empty, whole: arg === `{${empty}}`, option };
-    }
-    return { value: arg.replace(PLACEHOLDER_RE, (_, n) => String(vars[n])) };
-  });
-  if (args.length && args.at(-1).whole) args.pop();
-  const kept = [];
-  for (const a of args) {
-    if (a.option) continue;
-    if (a.empty) return { error: `{${a.empty}} has no value for ${label}` };
-    kept.push(a.value);
+    if (empty) return { error: `{${empty}} has no value for ${label}` };
+    argv.push(arg.replace(PLACEHOLDER_RE, (_, n) => String(vars[n])));
   }
-  return { argv: kept };
+  return { argv };
 }
 
 /** The program to spawn: `node` is the running Node; a path is resolved against the workspace root. */

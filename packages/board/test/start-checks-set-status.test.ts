@@ -262,6 +262,24 @@ describe("set-status.js start checks", () => {
     expect(r.stderr).toContain("{ref} has no value for Fix login");
   });
 
+  it("refuses a bug with no ref instead of checking the campaign alone", () => {
+    const { campaignId } = taskBoard();
+    const b = createBug(board, { campaignId }, { title: "Login crash" });
+    config(project, [{ exit: 0 }]);
+    const r = setStatus(join(board, b.folderPath), "Login crash", "executing");
+    expect(r.status).toBe(3);
+    expect(r.stderr).toContain("{ref} has no value for Login crash");
+    expect(calls()).toEqual([]);
+  });
+
+  it("checks a bug by its folder name with BUG-{folder}", () => {
+    const { campaignId, campaign } = taskBoard();
+    const b = createBug(board, { campaignId }, { title: "Login crash" });
+    config(project, [{ exit: 0, args: ["{campaign}", "BUG-{folder}"] }]);
+    expect(setStatus(join(board, b.folderPath), "Login crash", "executing").status).toBe(0);
+    expect(calls()[0]!.args).toEqual([campaign, `BUG-${b.folderPath.split("/").pop()}`]);
+  });
+
   it("uses the entity's own checkout's config and cwd, whatever the caller's folder", () => {
     const other = makeProject();
     try {

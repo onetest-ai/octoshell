@@ -100,6 +100,11 @@ describe("loadStartChecks", () => {
     expect(r.error).not.toContain("JSON");
   });
 
+  it("accepts the {folder} placeholder", () => {
+    writeConfig({ version: 1, checks: [{ ...check, command: ["node", "x.mjs", "BUG-{folder}"] }] });
+    expect(load().ok).toBe(true);
+  });
+
   it("leaves braces that are not placeholders alone", () => {
     writeConfig({ version: 1, checks: [{ ...check, command: ["node", "-e", "const o = {}; process.exit(0)"] }] });
     expect(load().ok).toBe(true);
@@ -114,7 +119,7 @@ describe("entityContext", () => {
     const c = createCampaign(board(), { name: "Alpha" });
     const m = createMission(board(), c.id, { title: "M3 - Auth" });
     const t = createTask(board(), m.id, { name: "T3.1 - Login" });
-    expect(ctx(join(board(), t.folderPath), "task", "T3.1 - Login")).toEqual({ campaign: c.folderPath.split("/").pop(), mission: "M3", ref: "T3.1", kind: "task", title: "T3.1 - Login" });
+    expect(ctx(join(board(), t.folderPath), "task", "T3.1 - Login")).toEqual({ campaign: c.folderPath.split("/").pop(), mission: "M3", ref: "T3.1", kind: "task", title: "T3.1 - Login", folder: t.folderPath.split("/").pop() });
   });
 
   it("gives a bug under a mission that mission", () => {
@@ -127,7 +132,7 @@ describe("entityContext", () => {
   it("gives a bug filed directly under a campaign no mission", () => {
     const c = createCampaign(board(), { name: "Alpha" });
     const b = createBug(board(), { campaignId: c.id }, { title: "B1: Notes wiped" });
-    expect(ctx(join(board(), b.folderPath), "bug", "B1: Notes wiped")).toEqual({ campaign: c.folderPath.split("/").pop(), mission: null, ref: "B1", kind: "bug", title: "B1: Notes wiped" });
+    expect(ctx(join(board(), b.folderPath), "bug", "B1: Notes wiped")).toEqual({ campaign: c.folderPath.split("/").pop(), mission: null, ref: "B1", kind: "bug", title: "B1: Notes wiped", folder: b.folderPath.split("/").pop() });
   });
 
   it("gives a mission its own ref as both mission and ref", () => {
@@ -263,16 +268,38 @@ describe("runStartChecks", () => {
     expect(r.calls[0].args).toEqual(["d.mjs", "--where=alpha/T3.1"]);
   });
 
-  it("drops a trailing empty placeholder and an empty --name={x} argument", () => {
+  it("refuses, without running, a trailing placeholder with no value: never a wider check", () => {
     const r = runFake({
-      checks: [{ ...plan(), command: ["node", "d.mjs", "--mission={mission}", "check", "{campaign}", "{ref}"] }],
-      vars: { campaign: "alpha", mission: null, ref: null, kind: "task" },
-      answers: [{ status: 0, stdout: "", stderr: "" }],
+      checks: [plan()],
+      vars: { campaign: "alpha", mission: null, ref: null, kind: "bug", title: "Login crash" },
+      kind: "bug",
+      answers: [],
     });
-    expect(r.calls[0].args).toEqual(["d.mjs", "check", "alpha"]);
+    expect(r.calls).toEqual([]);
+    expect(r.results[0]).toEqual({ name: "delivery plan", outcome: "fail", code: null, output: "{ref} has no value for Login crash" });
   });
 
-  it("drops only the last argument: an empty placeholder before a dropped one still fails", () => {
+  it("refuses an empty --name={x} argument too", () => {
+    const r = runFake({
+      checks: [{ ...plan(), command: ["node", "d.mjs", "--mission={mission}", "check", "{campaign}", "{ref}"] }],
+      vars: { campaign: "alpha", mission: null, ref: "T3.1", kind: "task" },
+      answers: [],
+    });
+    expect(r.calls).toEqual([]);
+    expect(r.results[0]).toMatchObject({ outcome: "fail", output: "{mission} has no value for T3.1" });
+  });
+
+  it("fills {folder} inside a longer argument", () => {
+    const r = runFake({
+      checks: [{ ...plan(), kinds: ["bug"], command: ["node", "d.mjs", "plan", "check", "{campaign}", "BUG-{folder}"] }],
+      vars: { campaign: "alpha", mission: null, ref: null, kind: "bug", folder: "login-crash", title: "Login crash" },
+      kind: "bug",
+      answers: [{ status: 0, stdout: "", stderr: "" }],
+    });
+    expect(r.calls[0].args).toEqual(["d.mjs", "plan", "check", "alpha", "BUG-login-crash"]);
+  });
+
+  it("names the first placeholder with no value", () => {
     const r = runFake({
       checks: [{ ...plan(), command: ["node", "d.mjs", "plan", "check", "{campaign}", "{ref}"] }],
       vars: { campaign: null, mission: null, ref: null, kind: "task", title: "Fix login" },

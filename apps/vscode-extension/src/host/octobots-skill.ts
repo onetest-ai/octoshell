@@ -14,7 +14,7 @@ import { carriedFrom, clearInputs, ensureGitignore, saveOverwritten, stageEntry,
 import { parseSkillMarker, skillSha256 } from "./skill-marker.js";
 
 /** Bump when the skill or either agent payload changes; covers the pack as one unit. */
-export const OCTOBOTS_PACK_VERSION = 67;
+export const OCTOBOTS_PACK_VERSION = 68;
 
 export { OCTOBOTS_SKILLS };
 
