@@ -27,6 +27,12 @@ Act on their findings: `pack reconcile pending` (§2-§3), leftover `workflows/`
 ## 2. Pending pack reconciles
 
 Act only on the staging folders that `pending.json` names (`pack-reconcile.mjs list` prints them).
+
+A `pending.json` older than the installed pack (doctor.js: "pending.json is from v<old>, older than the
+installed pack (v<new>): stale") has nothing to merge. The pack reached this checkout another way, for
+example a git merge of a branch it was installed on, and its staged folders belong to a pack that is
+gone. `pack-reconcile.mjs` refuses it. Tell the user, and with their OK delete
+`.octobots/pack-updates/pending.json` (or run "Octobots: Install Octobots Pack" in this checkout).
 An `- ESCALATED:` entry in a folder no pending entry names is history and is never asked again. A
 question still open from an older pack version reaches you in the named folder's RECONCILE.md, under
 `Carried over from v<old>:`; copy each one, verbatim, as an open `- ESCALATED:` entry under Conflicts
@@ -340,4 +346,4 @@ Leave out `Waiting for your answer:` only when no escalation is open.
 | "`version: <N>` is cleaner than `<N>+local`" | Exactly `<N>+local` plus `reconciled-from:`, or the next update overwrites the fork. |
 | "`git merge-file` gave a clean result" | A clean line merge can still contradict itself. Merge rule by rule. |
 | "The project's commands replace the generic rule" | Keep both: upstream's rule, then local's commands as this project's instance. |
-| "I'll clear pending.json by hand" | Only `pack-reconcile.mjs done <skill>` clears an entry. |
+| "I'll clear pending.json by hand" | Only `pack-reconcile.mjs done <skill>` clears an entry. The one exception is a stale record (§2), deleted whole with the user's OK. |

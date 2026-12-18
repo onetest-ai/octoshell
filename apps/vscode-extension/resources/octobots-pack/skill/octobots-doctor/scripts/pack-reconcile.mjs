@@ -71,6 +71,7 @@ const ROOT = workspaceRoot();
 
 const pending = io.readPending(ROOT);
 if (pending.state === "malformed") refuse(`${io.MALFORMED_PENDING_NOTE}; ${io.MALFORMED_PENDING_FIX}`);
+if (pending.state === "stale") refuse(`${io.stalePendingNote(pending)}; ${io.STALE_PENDING_FIX}`);
 const record = pending.state === "ok" ? pending.record : null;
 
 // A pack-file entry's live file is the one its RECONCILE.md names. The brief is user-editable, so the

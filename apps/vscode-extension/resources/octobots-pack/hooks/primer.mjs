@@ -198,6 +198,22 @@ function readSmallJson(file) {
   return JSON.parse(readFileSync(file, "utf8"));
 }
 
+/**
+ * The installed pack's version: the marker in the workspace's `.octobots/hooks/primer.mjs` (the same
+ * rule as pending-io.mjs installedPackVersion), or null.
+ */
+function installedPackVersion(projectDir) {
+  try {
+    const file = join(projectDir, ".octobots", "hooks", "primer.mjs");
+    const st = lstatSync(file);
+    if (!st.isFile() || st.size > MAX_READ) return null;
+    const m = readFileSync(file, "utf8").match(/^(?:\/\/|#)\s*octobots-pack-version:\s*(\d+)\s*$/m);
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `{packVersion, skills}` for the skills pending.json asks to reconcile, or null when it is not a well-formed record. */
 function readReconciles(projectDir) {
   let raw;
@@ -324,7 +340,12 @@ function healthLine(projectDir) {
     const sentences = [];
 
     const rec = readReconciles(projectDir); // a pending reconcile is never acknowledgeable
-    if (rec && rec.skills.length) {
+    // A record older than the installed pack is stale (pending-io.mjs readPending): the pack arrived
+    // another way, say a git merge, and its reconciles belong to a pack that is gone.
+    const installed = rec ? installedPackVersion(projectDir) : null;
+    if (rec && installed !== null && rec.packVersion < installed) {
+      sentences.push(`Stale .octobots/pack-updates/pending.json (v${rec.packVersion}; the installed pack is v${installed}): delete it, or run the Octobots installer in this checkout.`);
+    } else if (rec && rec.skills.length) {
       sentences.push(`Pending pack reconciles: ${rec.skills.join(", ")} (.octobots/pack-updates/v${rec.packVersion}/).`);
     }
     const leftover = listWorkflowDirs(projectDir).filter((p) => !acked("workflows", p));

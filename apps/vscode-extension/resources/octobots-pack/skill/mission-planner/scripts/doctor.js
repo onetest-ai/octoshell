@@ -22,7 +22,7 @@ import { readEntity, resolveEntityFile } from "./entity-io.mjs";
 import { fileReconciledFrom, parseSkillMarker } from "./skill-marker.mjs";
 import { parseTestLanes } from "./lanes.mjs";
 import { loadStartChecks } from "./start-checks.mjs";
-import { readPending, readRegularFile, MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX } from "./pending-io.mjs";
+import { readPending, readRegularFile, MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX, STALE_PENDING_FIX, stalePendingNote } from "./pending-io.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -132,6 +132,8 @@ if (record && record.skills.length) {
     "run the octobots-doctor skill");
 } else if (pending.state === "malformed") {
   warn("pack", MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX);
+} else if (pending.state === "stale") {
+  warn("pack", stalePendingNote(pending), STALE_PENDING_FIX);
 }
 
 if (!existsSync(primer)) fail("pack", "primer.mjs is missing", 'run "Octobots: Install Octobots Pack"');

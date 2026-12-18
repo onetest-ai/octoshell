@@ -352,6 +352,22 @@ const acks = (ws: string, list: Array<{ finding: string; path: string }>): void 
   write(ws, ".octobots/doctor-acks.json", JSON.stringify({ acknowledged: list.map((a) => ({ ...a, date: "2026-10-05" })) }));
 
 describe("primer.mjs health line (octobots-doctor)", () => {
+  it("a pending.json older than the installed pack is reported stale, never as reconciles to run", () => {
+    const ws = repoWithOctobots();
+    pendingJson(ws, caseText("valid"));
+    write(ws, ".octobots/hooks/primer.mjs", "// octobots-pack-version: 68\n");
+    expect(healthLine(healthContext(ws))).toBe(
+      `${HEAD} Stale .octobots/pack-updates/pending.json (v57; the installed pack is v68): delete it, or run the Octobots installer in this checkout.`,
+    );
+  });
+
+  it("a pending.json at the installed pack's version still lists its reconciles", () => {
+    const ws = repoWithOctobots();
+    pendingJson(ws, caseText("valid"));
+    write(ws, ".octobots/hooks/primer.mjs", "// octobots-pack-version: 57\n");
+    expect(healthLine(healthContext(ws))).toBe(`${HEAD} Pending pack reconciles: mission-execution, mission-completion-gate (.octobots/pack-updates/v57/).`);
+  });
+
   it.each(["SessionStart", "UserPromptSubmit"])("%s: two pending reconciles plus a workflows/ folder produce exactly the AC line", (event) => {
     const ws = repoWithOctobots();
     pendingJson(ws, caseText("valid"));
