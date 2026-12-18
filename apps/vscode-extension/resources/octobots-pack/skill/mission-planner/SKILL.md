@@ -373,7 +373,8 @@ A workspace can declare commands that must pass before a task, bug or mission mo
 in `.octobots/start-checks.json` (committed with the board; no file means no checks). The board decides
 *when* to ask; the tool a check runs decides *what* the answer is. Only the workspace's own session
 writes this file, with the user's OK; the pack never adds checks. For example, with delivery-monitor
-installed, "a task starts only when the campaign has an open delivery plan that lists it":
+installed, "a task or bug starts only when the campaign has an open delivery plan that lists it",
+for a workspace whose plans list tasks by ref (`T3.1`) and bugs by folder (`BUG-<folder>`):
 
 ```json
 {
@@ -381,8 +382,14 @@ installed, "a task starts only when the campaign has an open delivery plan that 
   "checks": [
     {
       "name": "delivery plan",
-      "kinds": ["task", "bug"],
+      "kinds": ["task"],
       "command": ["node", ".claude/skills/delivery-monitor/scripts/delivery.mjs", "plan", "check", "{campaign}", "{ref}"],
+      "warnExitCodes": []
+    },
+    {
+      "name": "delivery plan (bug)",
+      "kinds": ["bug"],
+      "command": ["node", ".claude/skills/delivery-monitor/scripts/delivery.mjs", "plan", "check", "{campaign}", "BUG-{folder}"],
       "warnExitCodes": []
     }
   ]
@@ -396,7 +403,8 @@ installed, "a task starts only when the campaign has an open delivery plan that 
   `B5.1`; title prefix first, then folder name), `{kind}` and `{folder}` (the entity's own folder name).
   A placeholder can sit inside a longer argument (`"BUG-{folder}"`), so a workspace can match its own
   plan naming. One with no value (a bug titled without `B<n>`, say) refuses the move: the check is
-  never run wider than configured. To check such entities, use `{folder}` in a check of their own.
+  never run wider than configured. For entities that carry no ref, check their kind with `{folder}`
+  instead (as the bug check above does), and leave that kind out of the `{ref}` check.
 - Exit 0 passes. An exit listed in `warnExitCodes` prints `warning: start check ...` and the move goes
   ahead. Anything else refuses (exit 3) with the check's output (its first 64 KiB): another code, a
   timeout (30 seconds a check, 60 for all of a move's checks), a program that cannot start, or more
