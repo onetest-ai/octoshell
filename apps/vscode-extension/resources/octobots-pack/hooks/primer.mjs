@@ -341,10 +341,10 @@ function healthLine(projectDir) {
 
     const rec = readReconciles(projectDir); // a pending reconcile is never acknowledgeable
     // A record older than the installed pack is stale (pending-io.mjs readPending): the pack arrived
-    // another way, say a git merge, and its reconciles belong to a pack that is gone.
+    // another way, say a git merge. The installer restages its reconciles; never delete it.
     const installed = rec ? installedPackVersion(projectDir) : null;
     if (rec && installed !== null && rec.packVersion < installed) {
-      sentences.push(`Stale .octobots/pack-updates/pending.json (v${rec.packVersion}; the installed pack is v${installed}): delete it, or run the Octobots installer in this checkout.`);
+      sentences.push(`Stale .octobots/pack-updates/pending.json (v${rec.packVersion}; the installed pack is v${installed}): run "Octobots: Install Octobots Pack" in this checkout to restage its reconciles.`);
     } else if (rec && rec.skills.length) {
       sentences.push(`Pending pack reconciles: ${rec.skills.join(", ")} (.octobots/pack-updates/v${rec.packVersion}/).`);
     }

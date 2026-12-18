@@ -357,7 +357,7 @@ describe("primer.mjs health line (octobots-doctor)", () => {
     pendingJson(ws, caseText("valid"));
     write(ws, ".octobots/hooks/primer.mjs", "// octobots-pack-version: 68\n");
     expect(healthLine(healthContext(ws))).toBe(
-      `${HEAD} Stale .octobots/pack-updates/pending.json (v57; the installed pack is v68): delete it, or run the Octobots installer in this checkout.`,
+      `${HEAD} Stale .octobots/pack-updates/pending.json (v57; the installed pack is v68): run "Octobots: Install Octobots Pack" in this checkout to restage its reconciles.`,
     );
   });
 

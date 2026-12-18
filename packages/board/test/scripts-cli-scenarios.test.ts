@@ -2302,6 +2302,19 @@ describe("set-status.js mission done guard", () => {
       expect(r.status).toBe(3);
       expect(r.stderr).not.toContain("pending a pack reconcile");
     });
+    it("is still named when the record is stale (older than the installed primer): the gate skill may still be a local fork", () => {
+      const f = fixture();
+      writePending(projectDir, "valid");
+      mkdirSync(join(projectDir, ".octobots", "hooks"), { recursive: true });
+      writeFileSync(join(projectDir, ".octobots", "hooks", "primer.mjs"), "// octobots-pack-version: 68\n");
+      try {
+        const r = run([f.dir, "M1 - Auth", "done"]);
+        expect(r.status).toBe(3);
+        expect(r.stderr).toContain(NOTE);
+      } finally {
+        rmSync(join(projectDir, ".octobots", "hooks"), { recursive: true, force: true });
+      }
+    });
     it("a malformed pending.json changes nothing", () => {
       const f = fixture();
       writePending(projectDir, "malformed");

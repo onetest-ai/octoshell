@@ -138,7 +138,8 @@ export function pendingSummary(text) {
  */
 export function installedPackVersion(root) {
   try {
-    const text = readRegularFile(join(root, ".octobots", "hooks", "primer.mjs"), { max: 1024 * 1024 });
+    // Not through a symlink, and at most 256 KiB: the same rule as primer.mjs's own reader.
+    const text = readRegularFile(join(root, ".octobots", "hooks", "primer.mjs"), { max: 256 * 1024, noFollow: true });
     const m = text.match(/^(?:\/\/|#)\s*octobots-pack-version:\s*(\d+)\s*$/m);
     return m ? Number(m[1]) : null;
   } catch {
@@ -146,10 +147,14 @@ export function installedPackVersion(root) {
   }
 }
 
-/** What doctor.js, validate.js and pack-reconcile.mjs say about a stale record. */
+/**
+ * What doctor.js, validate.js and pack-reconcile.mjs say about a stale record. The fix is the installer,
+ * never deleting the file: the installer restages each local fork the record names and carries its
+ * open escalations and kept choices forward from it.
+ */
 export const stalePendingNote = (pending) =>
-  `${PACK_UPDATES_DIR}/pending.json is from v${pending.record.packVersion}, older than the installed pack (v${pending.installedVersion}): stale, its reconciles no longer apply`;
-export const STALE_PENDING_FIX = `delete ${PACK_UPDATES_DIR}/pending.json, or run "Octobots: Install Octobots Pack" in this checkout`;
+  `${PACK_UPDATES_DIR}/pending.json is from v${pending.record.packVersion}, older than the installed pack (v${pending.installedVersion}): stale; the installer restages its reconciles from it`;
+export const STALE_PENDING_FIX = 'run "Octobots: Install Octobots Pack" in this checkout (never delete pending.json: it carries open reconcile questions and kept choices forward)';
 
 /**
  * `{state: "none"}` when there is no pending.json, `{state: "malformed"}` when it cannot be read as a
@@ -158,7 +163,8 @@ export const STALE_PENDING_FIX = `delete ${PACK_UPDATES_DIR}/pending.json, or ru
  *
  * Stale: the installer rewrites an existing record to its own version on every run, so a record older
  * than the installed primer means the pack arrived another way (a git merge of a branch it was
- * installed on, say) and the staged reconciles belong to a pack that is gone. Nothing acts on them.
+ * installed on, say). Its staging folders are for a pack that is gone, but the skills it names may
+ * still be local forks: re-running the installer restages them for this pack.
  */
 export function readPending(root) {
   const file = pendingFile(root);
