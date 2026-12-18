@@ -20,7 +20,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { gitFreeEnv, mainCheckoutDir } from "./checkouts.mjs";
 import { loadBoard } from "./board.mjs";
-import { makeAttributionContext, resolveSegmentAttribution, loadLedgerWindows, segmentAttribution } from "./attribution.mjs";
+import { indexLoggedTasks, loggedTaskNumber, makeAttributionContext, resolveSegmentAttribution, loadLedgerWindows, segmentAttribution } from "./attribution.mjs";
 import { execFileSync } from "node:child_process";
 
 const args = process.argv.slice(2);
@@ -278,15 +278,12 @@ const segments = readFileSync(rawFile, "utf8").split("\n").filter((l) => l.trim(
 const board = await loadBoard(PROJECT_DIR, log);
 
 // ---------------------------------------------------------------------------
-// Work log: session -> task, recorded by `.octobots/hooks/work-log.mjs` at the
-// moment a task is flipped active/done. A recorded fact beats inferring a task
-// from a branch name, so this is consulted first. Keyed both with and without
-// the branch: the branch-qualified key wins when a session touched several
-// tasks; the bare session key covers work whose branch changed mid-task.
+// Work log: one entry per task transition (session, task label, branch), in file
+// order, recorded by `.octobots/hooks/work-log.mjs` when a task is flipped
+// active/done. A recorded fact beats inferring a task from a branch name, so this
+// is consulted first. Mission lines are skipped.
 // ---------------------------------------------------------------------------
-const WORKLOG = new Map();
-// `session|branch` -> the raw task label (`T2.1`). Step 4 of the attribution precedence reads only this.
-const WORKLOG_BRANCH = new Map();
+const WORKLOG = [];
 {
   const f = join(TOK_DIR, "worklog.jsonl");
   if (existsSync(f)) {
@@ -295,17 +292,17 @@ const WORKLOG_BRANCH = new Map();
       try {
         const e = JSON.parse(line);
         if (!e.session_id || !e.task) continue;
-        if (e.branch) {
-          WORKLOG.set(`${e.session_id}|${e.branch}`, e.task.replace(/^T/, ""));
-          WORKLOG_BRANCH.set(`${e.session_id}|${e.branch}`, e.task);
-        }
-        WORKLOG.set(e.session_id, e.task.replace(/^T/, ""));
+        WORKLOG.push({ sessionId: e.session_id, task: e.task, branch: e.branch || null });
       } catch { /* skip corrupt line */ }
     }
   }
 }
+// `session|branch` -> the raw task label (`T2.1`). Step 4 of the attribution precedence reads only this.
+const WORKLOG_BRANCH = new Map(WORKLOG.filter((e) => e.branch).map((e) => [`${e.sessionId}|${e.branch}`, e.task]));
 
 const attribution = makeAttributionContext(board, WORKLOG_BRANCH, segments.some((s) => s.source === "codex") ? loadLedgerWindows(PROJECT_DIR) : []);
+// Which mission each logged task belongs to; the task breakdown reads only its own mission's.
+const LOGGED_TASKS = indexLoggedTasks(WORKLOG, attribution);
 const groups = new Map(); // mission key -> {mission, segments[]}
 const campaignGroups = new Map(); // campaign slug -> {campaign, segments[]}
 const unattributed = [];
@@ -377,10 +374,8 @@ function taskBreakdown(mission, segs, missionCost) {
   for (const s of segs) {
     // Recorded fact first (worklog), inference second. `attribution` records
     // which was used so the report can show how much is measured vs guessed.
-    const logged = WORKLOG.get(`${s.session_id}|${s.branch}`) ?? WORKLOG.get(s.session_id);
-    const num = logged
-      ? logged.split(".")[1]
-      : s.branch.match(/-t(\d+)(?:[-_.].*)?$/i)?.[1];
+    const logged = loggedTaskNumber(LOGGED_TASKS, { sessionId: s.session_id, branch: s.branch }, mission);
+    const num = logged ?? s.branch.match(/-t(\d+)(?:[-_.].*)?$/i)?.[1];
     const key = num ? `${mission.missionKey}.${num}` : "(mission-level)";
     s._attribution = logged ? "worklog" : (num ? "branch-inference" : (s._via_window ? "ledger-window" : "mission-level"));
     if (!byTask.has(key)) byTask.set(key, []);

@@ -52,6 +52,34 @@ function resolveAttribution(branch, sessionId, ctx) {
   if (top) return { kind: "campaign", campaign: top, step: 6 };
   return { kind: "unattributed", step: 7 };
 }
+function indexLoggedTasks(entries, ctx) {
+  const byBranchOnly = { ...ctx, workLog: /* @__PURE__ */ new Map() };
+  const index = /* @__PURE__ */ new Map();
+  for (const e of entries) {
+    const [, key, number] = /^T(\d+[a-z]?)\.(\d+)$/i.exec(e.task) ?? [];
+    if (!key || !number) continue;
+    const label = `T${key.toLowerCase()}.${number}`;
+    const campaign = e.branch ? attributionLabels(resolveAttribution(e.branch, "", byBranchOnly)).campaign : null;
+    let owner = ctx.missions.find(
+      (m) => m.campaign === campaign && m.tasks.some((t) => t.id?.toLowerCase() === label.toLowerCase())
+    );
+    if (!owner) {
+      const only = ctx.missionByTaskLabel.get(label);
+      if (only && only !== AMBIGUOUS) owner = only;
+    }
+    if (!owner) continue;
+    const list = index.get(e.sessionId) ?? [];
+    list.push({ campaign: owner.campaign, mission: owner.id, number, branch: e.branch });
+    index.set(e.sessionId, list);
+  }
+  return index;
+}
+function loggedTaskNumber(index, segment, mission) {
+  const own = (index.get(segment.sessionId) ?? []).filter(
+    (t) => t.campaign === mission.campaign && t.mission === mission.id
+  );
+  return (own.filter((t) => t.branch === segment.branch).at(-1) ?? own.at(-1))?.number ?? null;
+}
 function attributionLabels(target) {
   return {
     kind: target.kind,
@@ -64,6 +92,10 @@ function segmentAttribution(target, startedAt) {
   const { kind, campaign, mission, step } = attributionLabels(target);
   const ref = target.kind === "mission" ? target.mission.tracker ?? `${campaign}/${mission}` : campaign;
   return { kind, ref, step, started_at: startedAt };
+}
+function parsePlanId(plan) {
+  const [campaign = "", rest = ""] = plan.split("/");
+  return { campaign, missionKey: /^m(\d+[a-z]?)(?:-run-\d+)?$/i.exec(rest)?.[1]?.toLowerCase() ?? null };
 }
 function loadLedgerWindows(projectDir) {
   const dir = join(projectDir, ".agents", "telemetry", "delivery");
@@ -79,9 +111,9 @@ function loadLedgerWindows(projectDir) {
         continue;
       }
       if (!e?.plan || !e.at || !e.event) continue;
-      const key = e.level === "mission" ? /^M(\d+[a-z]?)$/.exec(e.ref ?? "")?.[1] : e.level === "task" ? /^T(\d+[a-z]?)\./.exec(e.ref ?? "")?.[1] : null;
+      const { campaign, missionKey: planned } = parsePlanId(e.plan);
+      const key = e.level === "mission" ? /^M(\d+[a-z]?)$/i.exec(e.ref ?? "")?.[1]?.toLowerCase() ?? planned : e.level === "task" ? /^T(\d+[a-z]?)\./i.exec(e.ref ?? "")?.[1]?.toLowerCase() ?? planned : null;
       if (!key || e.event === "created" || e.event === "estimated") continue;
-      const campaign = e.plan.split("/run-")[0];
       const span = spans.get(`${campaign}/${key}`) ?? {
         campaign,
         missionKey: key,
@@ -115,7 +147,9 @@ function resolveSegmentAttribution(segment, ctx) {
 }
 export {
   attributionLabels,
+  indexLoggedTasks,
   loadLedgerWindows,
+  loggedTaskNumber,
   makeAttributionContext,
   resolveAttribution,
   resolveSegmentAttribution,

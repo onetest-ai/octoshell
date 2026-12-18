@@ -96,6 +96,9 @@ segment per session x agent x branch into the same `raw/segments.jsonl`, tagged 
   to the last non-planning event of the mission and its tasks, in `.agents/telemetry/delivery/events-*.jsonl`)
   contains the session midpoint, but only if exactly one window does; else unattributed (reported, never dropped).
   A window match lands at mission level (no task), and is counted in `codex.attribution.ledger_window`.
+  The window's campaign is the part of the plan id before the `/`. Its mission is the one the event's `ref` names
+  (`M1`, `T2.1`); if the ref names none, it is the plan id's `m<n>` (`<campaign>/m<n>` or `<campaign>/m<n>-run-<k>`,
+  `n` may carry a letter, `m6b`). A `run-<k>` or `m1-m2` plan whose ref names no mission gives no window.
 - **Reconciliation.** Checked exact per run (input including cache reads, and output) against a hand-kept
   per-run usage log in the project this collector came from; runs made without `--json` were missing from the
   hand-kept log, which is the gap this collector closes.
@@ -143,6 +146,12 @@ They are decoupled on purpose:
 campaign-level row (`work_item_level: "campaign"`) is spend that belongs to a campaign but to none
 of its missions - its planning or hand-off branches. It sits in `runs.json` beside the mission rows,
 so every total still adds up, and it is reported apart from them.
+
+**Inside a mission, a task is credited the same way.** A segment goes to the last task its session
+logged *in that mission* (a line from the segment's own branch first), else to the branch's `-t<n>`,
+else it stays at mission level. The work log stores only a label such as `T2.1`, so a line belongs to
+the mission of its branch's campaign that has that task on the board, else to the only mission on the
+board that has it. A line that fits several missions, or none, is ignored. Work logged in other missions never moves a mission's task rows.
 
 Work that maps to nothing (planning on `main`, detached `HEAD`) goes to the `unattributed` bucket -
 reported, never dropped, and flagged in the report when it exceeds 10% of spend.
