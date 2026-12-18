@@ -1,3 +1,4 @@
+import type { LoggedTask } from "./attribution.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { load as yamlLoad } from "js-yaml";
@@ -120,23 +121,22 @@ export function readEstimate(folderPath: string, kind: "campaign" | "mission" | 
 
 /**
  * The work log written by `.octobots/hooks/work-log.mjs`: session -> task,
- * recorded at the moment a status flipped.
+ * recorded at the moment a status flipped: one entry per task transition
+ * (session, task label, branch), in file order. Mission lines are skipped.
  *
  * A recorded fact beats inferring a task from a branch name, so the rollup
- * consults this first. Keyed both with and without the branch: the
- * branch-qualified key wins when one session touched several tasks; the bare
- * session key covers work whose branch changed mid-task.
+ * consults this first.
  */
-export function loadWorkLog(repoRoot: string): Map<string, string> {
-  const index = new Map<string, string>();
+export function loadWorkLog(repoRoot: string): LoggedTask[] {
+  const entries: LoggedTask[] = [];
   const path = join(repoRoot, ".octobots", "tokenomics", "worklog.jsonl");
-  if (!existsSync(path)) return index;
+  if (!existsSync(path)) return entries;
 
   let text: string;
   try {
     text = readFileSync(path, "utf8");
   } catch {
-    return index;
+    return entries;
   }
 
   for (const line of text.split("\n")) {
@@ -150,8 +150,7 @@ export function loadWorkLog(repoRoot: string): Map<string, string> {
     if (!e.sessionId && !(e as unknown as { session_id?: string }).session_id) continue;
     const sessionId = e.sessionId ?? (e as unknown as { session_id: string }).session_id;
     if (!e.task) continue; // mission-level entries don't refine task attribution
-    if (e.branch) index.set(`${sessionId}|${e.branch}`, e.task);
-    index.set(sessionId, e.task);
+    entries.push({ sessionId, task: e.task, branch: e.branch || null });
   }
-  return index;
+  return entries;
 }

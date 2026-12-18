@@ -22,6 +22,7 @@ export interface AttributionContext<
   windows: LedgerWindow[];
   missions: M[];
   campaigns: C[];
+  /** `session|branch` -> task label. There is no bare-session key; task credit uses `indexLoggedTasks`. */
   workLog: Map<string, string>;
   missionByTaskLabel: Map<string, M | typeof AMBIGUOUS>;
 }
@@ -115,6 +116,71 @@ export function resolveAttribution<M extends AttributionMission, C extends Attri
   return { kind: "unattributed", step: 7 };
 }
 
+/** One task transition from the work log, in file order. The log records no campaign or mission. */
+export interface LoggedTask {
+  sessionId: string;
+  /** The task's label, e.g. `T2.1`. Labels repeat across campaigns. */
+  task: string;
+  branch: string | null;
+}
+interface OwnedTask {
+  campaign: string;
+  mission: string;
+  number: string;
+  branch: string | null;
+}
+/** Session id -> its logged tasks whose mission is known, in file order. */
+export type LoggedTaskIndex = Map<string, OwnedTask[]>;
+
+/**
+ * Work out which mission each logged task belongs to: the mission of the line's branch's campaign that
+ * has this task on the board, else the only mission on the board that has it. A line that stays
+ * ambiguous, or names a task no mission has, is left out: it proves nothing about any mission.
+ */
+export function indexLoggedTasks<M extends AttributionMission, C extends AttributionCampaign>(
+  entries: LoggedTask[],
+  ctx: AttributionContext<M, C>
+): LoggedTaskIndex {
+  const byBranchOnly = { ...ctx, workLog: new Map<string, string>() };
+  const index: LoggedTaskIndex = new Map();
+  for (const e of entries) {
+    const [, key, number] = /^T(\d+[a-z]?)\.(\d+)$/i.exec(e.task) ?? [];
+    if (!key || !number) continue;
+    const label = `T${key.toLowerCase()}.${number}`;
+    const campaign = e.branch
+      ? attributionLabels(resolveAttribution(e.branch, "", byBranchOnly)).campaign
+      : null;
+    let owner = ctx.missions.find(
+      (m) => m.campaign === campaign && m.tasks.some((t) => t.id?.toLowerCase() === label.toLowerCase())
+    );
+    if (!owner) {
+      const only = ctx.missionByTaskLabel.get(label);
+      if (only && only !== AMBIGUOUS) owner = only;
+    }
+    if (!owner) continue;
+    const list = index.get(e.sessionId) ?? [];
+    list.push({ campaign: owner.campaign, mission: owner.id, number, branch: e.branch });
+    index.set(e.sessionId, list);
+  }
+  return index;
+}
+
+/**
+ * The number of the task a segment of `mission` is credited to: the session's last logged task of that
+ * mission, preferring one logged on the segment's own branch. Null when the session logged none there,
+ * so work logged in other missions never moves this mission's rows.
+ */
+export function loggedTaskNumber(
+  index: LoggedTaskIndex,
+  segment: { sessionId: string; branch: string },
+  mission: Pick<AttributionMission, "campaign" | "id">
+): string | null {
+  const own = (index.get(segment.sessionId) ?? []).filter(
+    (t) => t.campaign === mission.campaign && t.mission === mission.id
+  );
+  return (own.filter((t) => t.branch === segment.branch).at(-1) ?? own.at(-1))?.number ?? null;
+}
+
 /** Stable board references for CLI consumers, including letter missions. */
 export function attributionLabels(target: AttributionTarget): {
   kind: AttributionTarget["kind"];
@@ -166,6 +232,16 @@ export interface AttributionSegment {
   endedAt: string | null;
 }
 
+/**
+ * A plan id is `<campaign>/<rest>`, where the rest is `run-<k>`, `m<n>-run-<k>`, `m<n>` (n may carry a
+ * letter, `m6b`), or a free name. `missionKey` is set only when the rest names exactly one mission
+ * (`m1-m2` and `run-<k>` do not).
+ */
+function parsePlanId(plan: string): { campaign: string; missionKey: string | null } {
+  const [campaign = "", rest = ""] = plan.split("/");
+  return { campaign, missionKey: /^m(\d+[a-z]?)(?:-run-\d+)?$/i.exec(rest)?.[1]?.toLowerCase() ?? null };
+}
+
 export function loadLedgerWindows(projectDir: string): LedgerWindow[] {
   const dir = join(projectDir, ".agents", "telemetry", "delivery");
   const spans = new Map<
@@ -183,14 +259,14 @@ export function loadLedgerWindows(projectDir: string): LedgerWindow[] {
         continue;
       }
       if (!e?.plan || !e.at || !e.event) continue;
+      const { campaign, missionKey: planned } = parsePlanId(e.plan);
       const key =
         e.level === "mission"
-          ? /^M(\d+[a-z]?)$/.exec(e.ref ?? "")?.[1]
+          ? (/^M(\d+[a-z]?)$/i.exec(e.ref ?? "")?.[1]?.toLowerCase() ?? planned)
           : e.level === "task"
-            ? /^T(\d+[a-z]?)\./.exec(e.ref ?? "")?.[1]
+            ? (/^T(\d+[a-z]?)\./i.exec(e.ref ?? "")?.[1]?.toLowerCase() ?? planned)
             : null;
       if (!key || e.event === "created" || e.event === "estimated") continue;
-      const campaign = e.plan.split("/run-")[0]!;
       const span = spans.get(`${campaign}/${key}`) ?? {
         campaign,
         missionKey: key,

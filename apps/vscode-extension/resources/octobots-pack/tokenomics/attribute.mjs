@@ -20,7 +20,7 @@ try {
   const board = await loadBoard(root, (message) => { throw new Error(message); }, { strict: true, tasks: Boolean(values.session) });
   const workLog = new Map();
   const file = join(root, ".octobots/tokenomics/worklog.jsonl");
-  // The work log is keyed by session, so without one it cannot match anything.
+  // The work log is keyed by session and branch, so without a session it cannot match anything.
   if (values.session && existsSync(file))
     for (const line of readFileSync(file, "utf8").split("\n")) {
       try {

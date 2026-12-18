@@ -1,4 +1,4 @@
-import { makeAttributionContext, resolveAttribution, resolveSegmentAttribution, loadLedgerWindows, segmentAttribution, type SegmentAttribution } from "./attribution.js";
+import { indexLoggedTasks, loggedTaskNumber, makeAttributionContext, resolveAttribution, resolveSegmentAttribution, loadLedgerWindows, segmentAttribution, type SegmentAttribution } from "./attribution.js";
 import { join } from "node:path";
 import type { BoardModel, Campaign, Mission, Task } from "@octoshell/board";
 import { loadWorkLog, readEstimate } from "./estimates.js";
@@ -72,7 +72,9 @@ export function rollup(opts: RollupOptions): Report {
       declaredBranches: entry.estimate.branches, tasks: entry.tasks.map((t) => ({ id: taskLabel(t) })), entry,
     })),
     campaigns,
-  }, workLog, segments.some((s) => s.source === "codex") ? loadLedgerWindows(repoRoot) : []);
+  // `session|branch` -> the raw task label (`T2.1`). Step 4 of the attribution precedence reads only this.
+  }, new Map(workLog.flatMap((e) => (e.branch ? [[`${e.sessionId}|${e.branch}`, e.task] as const] : []))), segments.some((s) => s.source === "codex") ? loadLedgerWindows(repoRoot) : []);
+  const loggedTasks = indexLoggedTasks(workLog, ctx);
   const segmentAttributions: Record<string, SegmentAttribution> = Object.create(null);
 
   const grouped = new Map<string, Segment[]>();
@@ -98,10 +100,11 @@ export function rollup(opts: RollupOptions): Report {
   }
 
   const runs: MissionRun[] = [];
-  for (const entry of missions) {
+  for (const owner of ctx.missions) {
+    const { entry } = owner;
     const segs = grouped.get(entry.mission.id);
     if (!segs?.length) continue;
-    runs.push(buildMissionRun(entry, segs, prices, workLog, attributionOf, artifactsRoot));
+    runs.push(buildMissionRun(entry, segs, prices, (seg) => loggedTaskNumber(loggedTasks, seg, owner), attributionOf, artifactsRoot));
   }
   for (const c of campaigns) {
     const segs = groupedCampaign.get(c.campaign.id);
@@ -227,7 +230,7 @@ function buildMissionRun(
   entry: MissionEntry,
   segs: Segment[],
   prices: PriceTable,
-  workLog: Map<string, string>,
+  loggedNumber: (seg: Segment) => string | null,
   attributionOf: Map<string, Attribution>,
   artifactsRoot: string,
 ): MissionRun {
@@ -238,7 +241,7 @@ function buildMissionRun(
     missionTitle: entry.mission.title,
     campaignId: entry.mission.campaignId,
     estimate: entry.estimate,
-    tasks: buildTaskRuns(entry, segs, costOf(prices, sumByModel(segs)), prices, workLog, attributionOf, artifactsRoot),
+    tasks: buildTaskRuns(entry, segs, costOf(prices, sumByModel(segs)), prices, loggedNumber, attributionOf, artifactsRoot),
   };
 }
 
@@ -247,7 +250,7 @@ function buildTaskRuns(
   segs: Segment[],
   missionCost: number,
   prices: PriceTable,
-  workLog: Map<string, string>,
+  loggedNumber: (seg: Segment) => string | null,
   attributionOf: Map<string, Attribution>,
   artifactsRoot: string,
 ): TaskRun[] {
@@ -256,9 +259,9 @@ function buildTaskRuns(
 
   for (const seg of segs) {
     // Recorded fact first, inference second.
-    const logged = workLog.get(`${seg.sessionId}|${seg.branch}`) ?? workLog.get(seg.sessionId);
+    const logged = loggedNumber(seg);
     const inferred = /-t(\d+)(?:[-_.].*)?$/i.exec(seg.branch)?.[1];
-    const num = logged ? logged.split(".")[1] : inferred;
+    const num = logged ?? inferred;
     const key = num && missionK !== null ? `T${missionK}.${num}` : MISSION_LEVEL;
     attributionOf.set(seg.segmentId, logged ? "worklog" : inferred ? "branch-inference" : attributionOf.get(seg.segmentId) ?? "mission-level");
     const list = byTask.get(key) ?? [];
