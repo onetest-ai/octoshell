@@ -14,13 +14,14 @@
 // environment variable.
 
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { findLegacyWorkflowFolders, isCampaignDir, NO_LONGER_READ } from "./legacy-workflows.mjs";
 import { atRestWarning } from "./completion-guard.mjs";
 import { readEntity, resolveEntityFile } from "./entity-io.mjs";
 import { fileReconciledFrom, parseSkillMarker } from "./skill-marker.mjs";
 import { parseTestLanes } from "./lanes.mjs";
+import { loadStartChecks } from "./start-checks.mjs";
 import { readPending, readRegularFile, MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX } from "./pending-io.mjs";
 
 const argv = process.argv.slice(2);
@@ -293,6 +294,35 @@ else {
 }
 
 // ── 7. Test lanes ────────────────────────────────────────────────────────────────────────────
+// Start checks (.octobots/start-checks.json): the same loader set-status.js uses, so the two agree on
+// what is malformed. Only arguments that look like script paths are checked for existence; the rest
+// (subcommands, placeholders, flags) are never guessed at.
+{
+  let config = null;
+  try {
+    config = loadStartChecks(ROOT);
+  } catch (e) {
+    fail("start-checks", String(e?.message ?? e).split("\n")[0], "fix the file or remove it");
+  }
+  if (config) {
+    const scriptLike = (a) => !isAbsolute(a) && a.includes("/") && /\.(m?js|cjs|sh|py)$/.test(a) && !/\{[a-z]+\}/.test(a);
+    let missing = 0;
+    for (const c of config.checks) {
+      for (const a of c.command.filter(scriptLike)) {
+        if (!existsSync(join(ROOT, ...a.split("/")))) {
+          missing++;
+          warn("start-checks", `check "${c.name}" names ${a}, which does not exist in the workspace`, "install the tool the check runs, or fix the path in .octobots/start-checks.json");
+        }
+      }
+    }
+    const runsChecks = setStatusText === null || /start-checks\.mjs/.test(setStatusText);
+    if (!runsChecks) {
+      warn("start-checks", "this workspace's set-status.js does not run start checks: agents start work unchecked, only the status dropdown checks", "reconcile set-status.js (octobots-doctor skill), then reinstall the pack");
+    }
+    if (!missing && runsChecks) ok("start-checks", `${config.checks.length} start check(s) declared in .octobots/start-checks.json`);
+  }
+}
+
 // AGENTS.md § Test lanes declares the project's fast and coverage commands (the rules are in
 // lanes.mjs). Always listed, even when .octobots/doctor-acks.json acknowledges the finding: only
 // the SessionStart primer honours acknowledgements. The fix is the octobots-doctor skill, which
