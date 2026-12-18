@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BoardHost } from "../src/host/board-host.js";
-import { runMissionDone, missionGuardApplies } from "../src/host/mission-done.js";
+import { runMissionDone, runSetStatusScript, startChecksConfigured, startGuard, missionGuardApplies } from "../src/host/mission-done.js";
 import { mkdtempClean } from "./fixtures/tmpdir.js";
 
 const scriptPath = resolve(__dirname, "../resources/octobots-pack/skill/mission-planner/scripts/set-status.js");
@@ -110,5 +110,77 @@ describe("missionGuardApplies", () => {
     expect(missionGuardApplies(a)).toBe(true);
     expect(missionGuardApplies(b)).toBe(false);
     expect(missionGuardApplies(mkdtempClean("guard-c-"))).toBe(false);
+  });
+});
+
+describe("runSetStatusScript and startChecksConfigured (start checks)", () => {
+  function startSetup(check: { exit: number; warn?: number[] }) {
+    const { repoRoot, board, mission, opts } = setup();
+    const task = board.createTask({ missionId: mission.id, name: "T1.1 - Login" });
+    writeFileSync(
+      join(repoRoot, ".octobots", "start-checks.json"),
+      JSON.stringify({ version: 1, checks: [{ name: "plan", kinds: ["task"], command: ["node", "-e", `console.log("PLAN-CHECK result"); process.exit(${check.exit})`], warnExitCodes: check.warn ?? [] }] }),
+    );
+    return { repoRoot, board, task, opts };
+  }
+
+  it("returns the refusal with the check's output", async () => {
+    const { opts, task } = startSetup({ exit: 3 });
+    const res = await runSetStatusScript(opts, "task", task.id, "executing");
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.message).toContain("PLAN-CHECK result");
+  });
+
+  it("returns the warnings of a successful start and the new status on disk", async () => {
+    const { opts, task, board } = startSetup({ exit: 4, warn: [4] });
+    const res = await runSetStatusScript(opts, "task", task.id, "executing");
+    expect(res).toEqual({ ok: true, warnings: ['warning: start check "plan" (exit 4): PLAN-CHECK result'] });
+    expect(board.getTask(task.id)?.status).toBe("executing");
+  });
+
+  it("with force starts past a refusal", async () => {
+    const { opts, task, board } = startSetup({ exit: 3 });
+    const res = await runSetStatusScript(opts, "task", task.id, "executing", "why");
+    expect(res).toEqual({ ok: true, warnings: [] });
+    expect(board.getTask(task.id)?.notes).toContain("## Start check overridden");
+  });
+
+  it("rejects on exit 2 (malformed config)", async () => {
+    const { opts, task, repoRoot } = startSetup({ exit: 0 });
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), "{ nope");
+    await expect(runSetStatusScript(opts, "task", task.id, "executing")).rejects.toThrow("start-checks.json");
+  });
+
+  it("startChecksConfigured follows the file", () => {
+    const { repoRoot } = setup();
+    expect(startChecksConfigured(repoRoot)).toBe(false);
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), "{}");
+    expect(startChecksConfigured(repoRoot)).toBe(true);
+  });
+});
+
+describe("startGuard (the dropdown's start-check entry)", () => {
+  it("is absent without a start-checks.json", () => {
+    const { opts } = setup();
+    expect(startGuard({ ...opts, isTrusted: () => true })).toBeUndefined();
+  });
+
+  it("refuses in an untrusted workspace without running the script or writing", async () => {
+    const { opts, repoRoot, board, mission } = setup();
+    const task = board.createTask({ missionId: mission.id, name: "T1.1 - Login" });
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), JSON.stringify({ version: 1, checks: [{ name: "ok", kinds: ["task"], command: ["node", "-e", ""] }] }));
+    const guard = startGuard({ ...opts, isTrusted: () => false })!;
+    await expect(guard("task", task.id, "executing")).rejects.toThrow("trust this workspace to run its start checks (.octobots/start-checks.json)");
+    board.reconcile();
+    expect(board.getTask(task.id)?.status).not.toBe("executing");
+  });
+
+  it("runs the script in a trusted workspace", async () => {
+    const { opts, repoRoot, board, mission } = setup();
+    const task = board.createTask({ missionId: mission.id, name: "T1.1 - Login" });
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), JSON.stringify({ version: 1, checks: [{ name: "ok", kinds: ["task"], command: ["node", "-e", ""] }] }));
+    const guard = startGuard({ ...opts, isTrusted: () => true })!;
+    expect(await guard("task", task.id, "executing")).toEqual({ ok: true, warnings: [] });
+    expect(board.getTask(task.id)?.status).toBe("executing");
   });
 });

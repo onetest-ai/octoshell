@@ -1,4 +1,4 @@
-import { missionGuardApplies, runMissionDone } from "./host/mission-done.js";
+import { missionGuardApplies, runMissionDone, startGuard } from "./host/mission-done.js";
 import { join, basename } from "node:path";
 import * as vscode from "vscode";
 import { openBoard } from "./host/board-host.js";
@@ -169,6 +169,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const choice = await vscode.window.showWarningMessage(message, { modal: true }, actionLabel);
         return choice === actionLabel;
       },
+      warn: (message: string) => {
+        void vscode.window.showWarningMessage(message);
+      },
       openFolder: async () => {
         const picks = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false });
         return picks?.[0]?.fsPath ?? null;
@@ -190,6 +193,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           missionId,
           force,
         );
+    },
+    // Evaluated per access, like missionDone: adding .octobots/start-checks.json mid-session turns the
+    // checks on without a reload. The extension's own bundled set-status.js runs them, so no pack-version
+    // gate is needed; the file is the workspace's opt-in.
+    get startGuarded() {
+      return startGuard({
+        board,
+        workspaceFolderPath: fsPath,
+        scriptPath: context.asAbsolutePath("resources/octobots-pack/skill/mission-planner/scripts/set-status.js"),
+        nodePath: process.execPath,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        isTrusted: () => vscode.workspace.isTrusted,
+      });
     },
     editor: {
       openReadonly: async (content: string, language?: string) => {

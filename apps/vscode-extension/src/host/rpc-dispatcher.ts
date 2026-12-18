@@ -2,6 +2,7 @@ import type { BoardHost } from "./board-host.js";
 import type { AppearanceStore } from "./appearance-store.js";
 import { basename } from "node:path";
 import { ClaudeTranscriptSource, rollup } from "@octoshell/tokenomics";
+import { mapBoardStatus } from "@octoshell/board";
 import { rpcArgs, type RpcMethod, type RpcArgsOf, type RpcResultOf } from "../protocol/index.js";
 
 export interface DispatchCtx {
@@ -17,6 +18,8 @@ export interface DispatchCtx {
     openFolder?: () => Promise<string | null>;
     /** A modal confirmation: resolves true only when the user picks `actionLabel`. */
     confirm: (message: string, actionLabel: string) => Promise<boolean>;
+    /** A non-modal warning (a start check's warn exit). Optional: absent, warnings are dropped. */
+    warn?: (message: string) => void;
   };
   /** Host editor capability — keeps this module free of a direct `vscode` import (testable). */
   editor: {
@@ -28,6 +31,18 @@ export interface DispatchCtx {
    * workspace's pack predates the guard, in which case the plain board write is used.
    */
   missionDone?: (missionId: string, force?: string) => Promise<{ ok: true } | { ok: false; message: string }>;
+  /**
+   * Moves a mission, task or bug into executing through the pack's set-status.js, which runs the
+   * workspace's start checks (and a mission's plan review). Optional: absent when the workspace has no
+   * `.octobots/start-checks.json`, in which case the plain board write is used. A rejection is an error
+   * no override can pass (a malformed config, or a file changed while the checks ran).
+   */
+  startGuarded?: (
+    kind: "mission" | "task" | "bug",
+    id: string,
+    status: string,
+    force?: string,
+  ) => Promise<{ ok: true; warnings: string[] } | { ok: false; message: string }>;
 }
 
 type RpcHandler<M extends RpcMethod> = (
@@ -52,8 +67,27 @@ async function applyStatus(
   id: string,
   status: string,
 ): Promise<{ ok: true; status?: string }> {
-  // Read once: the context's getter can change between the first run and the confirmed retry.
+  // Read once: the context's getters can change between the first run and the confirmed retry.
   const missionDone = c.missionDone;
+  const startGuarded = c.startGuarded;
+  if (kind !== "campaign" && startGuarded && mapBoardStatus(status) === "executing") {
+    const first = await startGuarded(kind, id, status);
+    if (first.ok) {
+      for (const w of first.warnings) c.dialog.warn?.(w);
+      return { ok: true };
+    }
+    // One confirm covers exactly what the refusal listed: set-status.js reports a mission's plan review
+    // and its start checks together, and the forced run records an override for each that failed.
+    const confirmed = await c.dialog.confirm(first.message, "Start anyway");
+    if (!confirmed) {
+      const stored = kind === "mission" ? c.board.getMission(id)?.status : kind === "task" ? c.board.getTask(id)?.status : c.board.getBug(id)?.status;
+      return stored ? { ok: true, status: stored } : { ok: true };
+    }
+    const forced = await startGuarded(kind, id, status, DROPDOWN_FORCE_REASON);
+    if (!forced.ok) throw new RpcError(forced.message);
+    for (const w of forced.warnings) c.dialog.warn?.(w);
+    return { ok: true };
+  }
   if (kind === "mission" && status === "done" && missionDone) {
     const first = await missionDone(id);
     if (first.ok) return { ok: true };
