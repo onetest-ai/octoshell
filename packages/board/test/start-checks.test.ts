@@ -13,14 +13,19 @@ import { createBug, createCampaign, createMission, createTask } from "../src/wri
 const SCRIPTS = resolve(__dirname, "../../../apps/vscode-extension/resources/octobots-pack/skill/mission-planner/scripts");
 const SC = pathToFileURL(join(SCRIPTS, "start-checks.mjs")).href;
 
-/** Runs `body` (an async function body with `sc` and `arg` in scope) in a child node; returns its JSON result. */
+/**
+ * Runs `body` (an async function body with `sc` and `arg` in scope) in a child node; returns its JSON
+ * result. `arg` goes over stdin, not argv: Linux caps one argument at 128 KiB (E2BIG), and some cases
+ * pass long outputs.
+ */
 function inChild(body: string, arg: unknown = null): any {
   const src =
     `import * as sc from ${JSON.stringify(SC)};` +
-    `const arg = JSON.parse(process.argv[1]);` +
+    `import { readFileSync } from "node:fs";` +
+    `const arg = JSON.parse(readFileSync(0, "utf8"));` +
     `const out = await (async () => { ${body} })();` +
     "console.log(JSON.stringify(out));";
-  return JSON.parse(execFileSync("node", ["--input-type=module", "-e", src, JSON.stringify(arg)], { encoding: "utf8" }));
+  return JSON.parse(execFileSync("node", ["--input-type=module", "-e", src], { encoding: "utf8", input: JSON.stringify(arg), maxBuffer: 64 * 1024 * 1024 }));
 }
 
 const EXAMPLE = {
