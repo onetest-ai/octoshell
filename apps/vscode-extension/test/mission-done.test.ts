@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BoardHost } from "../src/host/board-host.js";
-import { runMissionDone, missionGuardApplies } from "../src/host/mission-done.js";
+import { hostScriptOpts, runMissionDone, runSetStatusScript, startChecksConfigured, startGuard, missionGuardApplies } from "../src/host/mission-done.js";
 import { mkdtempClean } from "./fixtures/tmpdir.js";
 
 const scriptPath = resolve(__dirname, "../resources/octobots-pack/skill/mission-planner/scripts/set-status.js");
@@ -110,5 +110,130 @@ describe("missionGuardApplies", () => {
     expect(missionGuardApplies(a)).toBe(true);
     expect(missionGuardApplies(b)).toBe(false);
     expect(missionGuardApplies(mkdtempClean("guard-c-"))).toBe(false);
+  });
+});
+
+describe("runSetStatusScript and startChecksConfigured (start checks)", () => {
+  function startSetup(check: { exit: number; warn?: number[] }) {
+    const { repoRoot, board, mission, opts } = setup();
+    const task = board.createTask({ missionId: mission.id, name: "T1.1 - Login" });
+    writeFileSync(
+      join(repoRoot, ".octobots", "start-checks.json"),
+      JSON.stringify({ version: 1, checks: [{ name: "plan", kinds: ["task"], command: ["node", "-e", `console.log("PLAN-CHECK result"); process.exit(${check.exit})`], warnExitCodes: check.warn ?? [] }] }),
+    );
+    return { repoRoot, board, task, opts };
+  }
+
+  it("returns the refusal with the check's output", async () => {
+    const { opts, task } = startSetup({ exit: 3 });
+    const res = await runSetStatusScript(opts, "task", task.id, "executing");
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.message).toContain("PLAN-CHECK result");
+  });
+
+  it("returns the warnings of a successful start and the new status on disk", async () => {
+    const { opts, task, board } = startSetup({ exit: 4, warn: [4] });
+    const res = await runSetStatusScript(opts, "task", task.id, "executing");
+    expect(res).toEqual({ ok: true, warnings: ['warning: start check "plan" (exit 4): PLAN-CHECK result'] });
+    expect(board.getTask(task.id)?.status).toBe("executing");
+  });
+
+  it("with force starts past a refusal", async () => {
+    const { opts, task, board } = startSetup({ exit: 3 });
+    const res = await runSetStatusScript(opts, "task", task.id, "executing", "why");
+    expect(res).toEqual({ ok: true, warnings: [] });
+    expect(board.getTask(task.id)?.notes).toContain("## Start check overridden");
+  });
+
+  it("rejects on exit 2 (malformed config)", async () => {
+    const { opts, task, repoRoot } = startSetup({ exit: 0 });
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), "{ nope");
+    await expect(runSetStatusScript(opts, "task", task.id, "executing")).rejects.toThrow("start-checks.json");
+  });
+
+  it("startChecksConfigured follows the file", () => {
+    const { repoRoot } = setup();
+    expect(startChecksConfigured(repoRoot)).toBe(false);
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), "{}");
+    expect(startChecksConfigured(repoRoot)).toBe(true);
+  });
+});
+
+describe("startGuard (the dropdown's start-check entry)", () => {
+  it("is absent without a start-checks.json", () => {
+    const { opts } = setup();
+    expect(startGuard({ ...opts, isTrusted: () => true })).toBeUndefined();
+  });
+
+  it("refuses in an untrusted workspace without running the script or writing", async () => {
+    const { opts, repoRoot, board, mission } = setup();
+    const task = board.createTask({ missionId: mission.id, name: "T1.1 - Login" });
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), JSON.stringify({ version: 1, checks: [{ name: "ok", kinds: ["task"], command: ["node", "-e", ""] }] }));
+    const guard = startGuard({ ...opts, isTrusted: () => false })!;
+    await expect(guard("task", task.id, "executing")).rejects.toThrow("trust this workspace to run its start checks (.octobots/start-checks.json)");
+    board.reconcile();
+    expect(board.getTask(task.id)?.status).not.toBe("executing");
+  });
+
+  it("runs the script in a trusted workspace", async () => {
+    const { opts, repoRoot, board, mission } = setup();
+    const task = board.createTask({ missionId: mission.id, name: "T1.1 - Login" });
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), JSON.stringify({ version: 1, checks: [{ name: "ok", kinds: ["task"], command: ["node", "-e", ""] }] }));
+    const guard = startGuard({ ...opts, isTrusted: () => true })!;
+    expect(await guard("task", task.id, "executing")).toEqual({ ok: true, warnings: [] });
+    expect(board.getTask(task.id)?.status).toBe("executing");
+  });
+});
+
+describe("start checks through the real script, every kind", () => {
+  const failing = (kinds: string[]) =>
+    JSON.stringify({ version: 1, checks: [{ name: "plan", kinds, command: ["node", "-e", 'console.log("PLAN-CHECK no-plan x"); process.exit(3)'] }] });
+
+  it("a bug start refuses, then starts with force and records the override", async () => {
+    const { opts, repoRoot, board, mission } = setup();
+    const bug = board.createBug({ missionId: mission.id, title: "B1 - Crash" });
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), failing(["bug"]));
+    const refused = await runSetStatusScript(opts, "bug", bug.id, "executing");
+    expect(refused.ok).toBe(false);
+    expect(await runSetStatusScript(opts, "bug", bug.id, "executing", "why")).toEqual({ ok: true, warnings: [] });
+    expect(board.getBug(bug.id)?.status).toBe("executing");
+    expect(readFileSync(join(board.artifactsRoot, board.getBug(bug.id)!.folderPath, "bug.yaml"), "utf8")).toContain("## Start check overridden");
+  });
+
+  it("a mission with no review and a failing check: one refusal names both; force records both", async () => {
+    const { opts, repoRoot, board, mission } = setup();
+    writeFileSync(join(repoRoot, ".octobots", "start-checks.json"), failing(["mission"]));
+    const refused = await runSetStatusScript(opts, "mission", mission.id, "executing");
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.message).toContain("no plan review is recorded");
+      expect(refused.message).toContain("PLAN-CHECK no-plan x");
+    }
+    expect((await runSetStatusScript(opts, "mission", mission.id, "executing", "both")).ok).toBe(true);
+    const notes = board.getMission(mission.id)?.notes ?? "";
+    expect(notes).toContain("## Plan review overridden");
+    expect(notes).toContain("## Start check overridden");
+    expect(board.getMission(mission.id)?.status).toBe("executing");
+  });
+
+  it("a script that outlives its limit rejects saying it timed out", async () => {
+    const { opts, board, mission, repoRoot } = setup();
+    const task = board.createTask({ missionId: mission.id, name: "T1.1 - Login" });
+    const hang = join(repoRoot, "hang.mjs");
+    writeFileSync(hang, "setInterval(() => {}, 1 << 30);\n");
+    await expect(runSetStatusScript({ ...opts, scriptPath: hang }, "task", task.id, "executing", undefined, 300)).rejects.toThrow(
+      /^set-status\.js timed out after 300 ms/,
+    );
+  });
+});
+
+describe("hostScriptOpts (how the extension runs the bundled script)", () => {
+  it("runs the bundled script with the editor's own Node in Node mode, without touching process.env", () => {
+    const { board, repoRoot } = setup();
+    const o = hostScriptOpts(board, repoRoot, "/ext/set-status.js");
+    expect(o).toMatchObject({ board, workspaceFolderPath: repoRoot, scriptPath: "/ext/set-status.js", nodePath: process.execPath });
+    expect(o.env.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(o.env.PATH).toBe(process.env.PATH);
+    expect(process.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
   });
 });

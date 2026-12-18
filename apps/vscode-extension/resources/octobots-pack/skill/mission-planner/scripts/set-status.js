@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { dumpEntity, mapBoardStatus, readEntity, resolveEntityFile, resolveStatusTarget } from "./entity-io.mjs";
 import { appendRecord, atRestWarning, doneProblems, HEADINGS } from "./completion-guard.mjs";
 import { planReviewStatus } from "./plan-review.mjs";
 import { readPending, workspaceRootOf } from "./pending-io.mjs";
+import { entityContext, formatStartRefusal, loadStartChecks, overrideRecord, runStartChecks, warningLines } from "./start-checks.mjs";
 import { worklogFile, worklogProjectDir } from "./worklog-path.mjs";
 
 // Set an entity's status in its OWN `<kind>.yaml` — status is a field in the child's file, never a
@@ -26,10 +27,20 @@ import { worklogFile, worklogProjectDir } from "./worklog-path.mjs";
 // current (completion-guard.mjs). Exit 3 = refused, naming the scripts to run. The same `--force=<reason>`
 // overrides and records `## Completion gate overridden (<ISO>)` with the failed checks. A mission that
 // is already done is left alone (with a warning on stderr when no green record exists); with --force
-// and no green record, the override is recorded in its notes and the status stays done. No other move is gated.
-// Exit codes: 1 = no such entity, 2 = usage, an entity file that cannot be read, or done checks that
-// cannot run (--force does not skip these), 3 = refused. A done refusal adds a note when pending.json
-// lists a gate skill for reconcile.
+// and no green record, the override is recorded in its notes and the status stays done.
+//
+// A task, bug or mission moves INTO executing only when the workspace's start checks pass
+// (`.octobots/start-checks.json` in the entity's own checkout; start-checks.mjs). No file, no checks.
+// A failing check refuses with exit 3 and its output; an exit the config lists in warnExitCodes only
+// prints `warning: start check ...` on stderr. A mission start runs plan review AND start checks, then
+// refuses once listing every failure, so one `--force=<reason>` answers all of them. A forced run
+// re-runs the checks and records `## Plan review overridden (...)` and/or `## Start check overridden
+// (<ISO>)` for whatever fails then. If a check
+// changed the entity's file meanwhile, nothing is written (exit 2): re-run. No other move is gated.
+// Exit codes: 1 = no such entity, 2 = usage, an entity file that cannot be read, done checks that
+// cannot run, a malformed start-checks.json, or an entity file changed while start checks ran (--force
+// does not skip these), 3 = refused. A done refusal adds a note when pending.json lists a gate skill
+// for reconcile.
 const rawArgs = process.argv.slice(2);
 let forceReason = null;
 const positional = [];
@@ -53,7 +64,8 @@ const title = (rawTitle ?? "").trim();
 const state = stateParts.join(" ").trim();
 if (!arg || !title || !state) {
   console.error('usage: set-status.js <parent-dir|entity.yaml> "<entity title>" <state> [--force=<reason>]');
-  console.error("  a mission moves to done only when the completion gate is recorded green and current (--force=<reason> overrides)");
+  console.error("  guarded moves (a mission start without a plan review, a start whose start checks fail, a mission done");
+  console.error("  without a green current completion gate) refuse with exit 3; --force=<reason> overrides and is recorded");
   console.error("  state: draft | active | executing | awaiting approval | done | failed | cancelled");
   process.exit(2);
 }
@@ -81,7 +93,9 @@ if (!match) {
 
 const resolved = resolveEntityFile(match.dir, [match.kind]);
 let fields;
+let bytesBefore;
 try {
+  bytesBefore = readFileSync(resolved.file);
   fields = readEntity(resolved.file, resolved.format);
 } catch (e) {
   console.error(`set-status: cannot read ${resolved.file}: ${String(e?.message ?? e).split("\n")[0]}`);
@@ -112,6 +126,20 @@ if (from === mapped) {
   console.log(`octobots: status ${match.kind} ${JSON.stringify(title)} unchanged (${mapped})`);
   process.exit(0);
 }
+// Start checks: load the config first, so a malformed file stops every start (exit 2, --force or not).
+const startMove = mapped === "executing" && ["task", "bug", "mission"].includes(match.kind);
+const startRoot = startMove ? workspaceRootOf(match.dir) : null;
+let startConfig = null;
+if (startRoot) {
+  try {
+    startConfig = loadStartChecks(startRoot);
+  } catch (e) {
+    console.error(`set-status: ${String(e?.message ?? e).split("\n")[0]}`);
+    console.error("Fix the file or remove it; --force does not skip a malformed start-checks.json.");
+    process.exit(2);
+  }
+}
+let reviewRefusal = null;
 if (match.kind === "mission" && mapped === "executing") {
   const campaignDir = join(match.dir, "..", "..");
   const campaignFile = resolveEntityFile(campaignDir, ["campaign"]);
@@ -131,13 +159,41 @@ if (match.kind === "mission" && mapped === "executing") {
     }
     console.log(`plan review: "${review.heading}" in the ${review.where} notes${review.where === "campaign" ? " (a campaign record covers every mission in the campaign)" : ""}`);
   } else if (forceReason === null) {
-    refuse(review.candidates, campaignError);
+    reviewRefusal = reviewRefusalLines(review.candidates, campaignError);
   } else {
     const day = new Date().toISOString().slice(0, 10);
     const note = `## Plan review overridden (${day})\n${forceReason}`;
     fields.notes = appendRecord(fields.notes, note);
     console.log(`plan review overridden with --force; recorded in the notes of "${title}"`);
   }
+}
+let startResults = [];
+if (startConfig) {
+  // A mission file above the entity that cannot be read must not quietly blank {mission}: exit 2.
+  let vars;
+  try {
+    vars = entityContext(match.dir, match.kind, title);
+  } catch (e) {
+    console.error(`set-status: cannot read ${e?.file ?? `the board above ${match.dir}`}: ${String(e?.message ?? e).split("\n")[0]}`);
+    process.exit(2);
+  }
+  startResults = runStartChecks({ root: startRoot, kind: match.kind, vars, checks: startConfig.checks });
+  for (const w of warningLines(startResults)) console.error(w);
+}
+const startFailed = startResults.filter((r) => r.outcome === "fail");
+if (forceReason === null && (reviewRefusal || startFailed.length)) {
+  const lines = reviewRefusal ?? [`set-status: refusing to move "${title}" into executing: a start check failed.`];
+  if (startFailed.length) {
+    if (reviewRefusal) lines.push(`set-status: start checks failed too (.octobots/start-checks.json):`);
+    lines.push(...formatStartRefusal(startFailed), "To start anyway, re-run with --force=<reason>; the reason is recorded in the notes.");
+  }
+  console.error(lines.join("\n"));
+  process.exit(3);
+}
+if (startFailed.length) {
+  const at = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  fields.notes = appendRecord(fields.notes, overrideRecord(forceReason, startFailed, at));
+  console.log(`start checks overridden with --force; recorded in the notes of "${title}"`);
 }
 if (match.kind === "mission" && mapped === "done") {
   // Checks that cannot run at all are neither "no such entity" (an uncaught throw exits 1) nor a refusal
@@ -159,6 +215,11 @@ if (match.kind === "mission" && mapped === "done") {
   }
 }
 fields.status = mapped;
+// A check may itself edit the board (a hook, a sync). Never overwrite what changed while checks ran.
+if (startResults.length && !sameBytes(resolved.file, bytesBefore)) {
+  console.error(`set-status: ${resolved.file} changed while the start checks ran; re-run`);
+  process.exit(2);
+}
 writeFileSync(join(match.dir, `${match.kind}.yaml`), dumpEntity(match.kind, fields), "utf8");
 console.log(`set status of "${title}" to ${mapped}`);
 // Machine-readable, one per call: the hooks (hooks/status-flip.mjs) act only on a line like this.
@@ -203,8 +264,17 @@ function recordWorklog() {
   }
 }
 
-/** Print why the move into executing is refused, and how to fix or override it, then exit 3. */
-function refuse(candidates, campaignError) {
+/** True when `file` still holds exactly `bytes`; a file that is gone or unreadable has changed. */
+function sameBytes(file, bytes) {
+  try {
+    return readFileSync(file).equals(bytes);
+  } catch {
+    return false;
+  }
+}
+
+/** Why a mission start has no approving plan review, and how to fix or override it: refusal lines. */
+function reviewRefusalLines(candidates, campaignError) {
   // (a) no `## Plan review (...)` section at all; (b) sections exist but none satisfies the rule.
   // Keep this wording and the record template identical to packages/board/src/write.ts (planReviewRefusal).
   const reason = candidates.length === 0 ? "no plan review is recorded" : "a plan review is recorded but does not approve the start";
@@ -226,8 +296,7 @@ function refuse(candidates, campaignError) {
     "--- end of record template ---",
     "To start without one, re-run with --force=<reason>; the reason is recorded in the mission notes.",
   );
-  console.error(lines.join("\n"));
-  process.exit(3);
+  return lines;
 }
 
 /** Print why the mission may not be marked done, and which scripts to run (never a record template), then exit 3. */

@@ -598,3 +598,102 @@ describe("mission done guard (missionDone)", () => {
     expect(setStatus).toHaveBeenCalled();
   });
 });
+
+describe("start checks (startGuarded)", () => {
+  const REASON = "confirmed in the extension's status dropdown";
+  type R = { ok: true; warnings: string[] } | { ok: false; message: string };
+  function started(results: Array<R | Error>, confirmAnswer: boolean) {
+    const b = makeBoard();
+    const camp = b.createCampaign({ name: "C" });
+    const m = b.createMission({ title: "M3 - Auth", campaignId: camp.id });
+    const t = b.createTask({ missionId: m.id, name: "T3.1 - Login" });
+    const bug = b.createBug({ missionId: m.id, title: "B1 - Crash" });
+    const startGuarded = vi.fn(async (_kind: string, _id: string, _status: string, _force?: string) => {
+      const next = results.shift()!;
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    const setStatus = vi.spyOn(b, "setStatus");
+    const confirm = vi.fn(async () => confirmAnswer);
+    const warn = vi.fn();
+    const base = ctx(b, confirm);
+    const c = { ...base, dialog: { ...base.dialog, warn }, startGuarded };
+    return { b, camp, m, t, bug, c, startGuarded, setStatus, confirm, warn };
+  }
+
+  it("routes task, bug and mission starts through startGuarded, never board.setStatus", async () => {
+    const { t, bug, m, c, startGuarded, setStatus } = started([{ ok: true, warnings: [] }, { ok: true, warnings: [] }, { ok: true, warnings: [] }], false);
+    await dispatch("task:setStatus", { taskId: t.id, status: "active" }, c as never);
+    await dispatch("bug:setStatus", { bugId: bug.id, status: "executing" }, c as never);
+    await dispatch("mission:setStatus", { missionId: m.id, status: "in progress" }, c as never);
+    expect(startGuarded.mock.calls).toEqual([
+      ["task", t.id, "active"],
+      ["bug", bug.id, "executing"],
+      ["mission", m.id, "in progress"],
+    ]);
+    expect(setStatus).not.toHaveBeenCalled();
+  });
+
+  it("shows each warning of a successful start", async () => {
+    const { t, c, warn } = started([{ ok: true, warnings: ['warning: start check "plan" (exit 4): no-item'] }], false);
+    expect(await dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never)).toEqual({ ok: true });
+    expect(warn).toHaveBeenCalledWith('warning: start check "plan" (exit 4): no-item');
+  });
+
+  it("refusal then confirm retries with the dropdown force reason", async () => {
+    const { t, c, startGuarded, confirm } = started([{ ok: false, message: "no plan" }, { ok: true, warnings: [] }], true);
+    expect(await dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never)).toEqual({ ok: true });
+    expect(confirm).toHaveBeenCalledWith("no plan", "Start anyway");
+    expect(startGuarded.mock.calls[1]).toEqual(["task", t.id, "executing", REASON]);
+  });
+
+  it("refusal then cancel returns the stored status of each kind and retries nothing", async () => {
+    const { b, t, bug, m, c, startGuarded } = started([{ ok: false, message: "no" }, { ok: false, message: "no" }, { ok: false, message: "no" }], false);
+    // Distinct stored statuses, so returning another kind's status cannot pass.
+    b.setStatus("task", t.id, "awaitingApproval");
+    b.setStatus("bug", bug.id, "failed");
+    b.setStatus("mission", m.id, "cancelled");
+    expect(await dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never)).toEqual({ ok: true, status: "awaitingApproval" });
+    expect(await dispatch("bug:setStatus", { bugId: bug.id, status: "executing" }, c as never)).toEqual({ ok: true, status: "failed" });
+    expect(await dispatch("mission:setStatus", { missionId: m.id, status: "executing" }, c as never)).toEqual({ ok: true, status: "cancelled" });
+    expect(startGuarded).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads startGuarded once: a getter that changes mid-call does not break the confirmed retry", async () => {
+    const { t, c: base, startGuarded } = started([{ ok: false, message: "no" }, { ok: true, warnings: ["warning: again"] }], true);
+    let reads = 0;
+    const c = Object.defineProperty({ ...base }, "startGuarded", { get: () => (reads++ === 0 ? startGuarded : undefined) });
+    await dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never);
+    expect(reads).toBe(1);
+    expect(startGuarded).toHaveBeenCalledTimes(2);
+    expect(base.dialog.warn).toHaveBeenCalledWith("warning: again");
+  });
+
+  it("a second refusal after confirm is an error", async () => {
+    const { t, c } = started([{ ok: false, message: "no" }, { ok: false, message: "still no" }], true);
+    await expect(dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never)).rejects.toThrow("still no");
+  });
+
+  it("an error (exit 2) propagates with no override offered", async () => {
+    const { t, c, confirm } = started([new Error("start-checks.json: not valid JSON")], true);
+    await expect(dispatch("task:setStatus", { taskId: t.id, status: "executing" }, c as never)).rejects.toThrow("not valid JSON");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("never runs for a campaign start or a move that is not into executing", async () => {
+    const { camp, t, c, startGuarded } = started([], false);
+    await dispatch("campaign:setStatus", { campaignId: camp.id, status: "executing" }, c as never).catch(() => {});
+    await dispatch("task:setStatus", { taskId: t.id, status: "done" }, c as never);
+    expect(startGuarded).not.toHaveBeenCalled();
+  });
+
+  it("without startGuarded the old board.setStatus path is used", async () => {
+    const b = makeBoard();
+    const camp = b.createCampaign({ name: "C" });
+    const m = b.createMission({ title: "M", campaignId: camp.id });
+    const t = b.createTask({ missionId: m.id, name: "T" });
+    const setStatus = vi.spyOn(b, "setStatus");
+    await dispatch("task:setStatus", { taskId: t.id, status: "executing" }, ctx(b) as never);
+    expect(setStatus).toHaveBeenCalled();
+  });
+});

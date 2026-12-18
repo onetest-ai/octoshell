@@ -167,6 +167,11 @@ project; they are restated because they are what an agent gets wrong without the
   record (`Reviewers: ba (...), tech-lead (...)` and `Verdict: approved` or `Verdict: approved with nits`) sits in its notes or its
   campaign's. `set-status.js` and the status dropdown refuse otherwise; the override is
   `--force=<reason>` or the dropdown's confirm.
+- **Start checks:** when `.octobots/start-checks.json` exists, a task, bug or mission moves to
+  `executing` only after its declared checks pass (argv commands, run in the entity's checkout; exit 0
+  passes, a `warnExitCodes` exit warns, anything else refuses). `set-status.js` and the status
+  dropdown refuse otherwise; the override is `--force=<reason>` or the dropdown's "Start anyway",
+  recorded as `## Start check overridden (...)`. See mission-planner SKILL.md § Start checks.
 - **Mission done guard:** gate first, then done. A mission moves to `done` only when its tasks are
   done or cancelled, its criteria are ticked, its test cases pass, and the latest `## Gate checks`
   (`gate-checks.mjs`) and `## Completion gate` (`gate-record.mjs`) records in its notes are green and
