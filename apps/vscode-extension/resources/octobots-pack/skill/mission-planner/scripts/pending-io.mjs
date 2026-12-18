@@ -133,8 +133,38 @@ export function pendingSummary(text) {
 }
 
 /**
+ * The installed pack's version: the marker in `.octobots/hooks/primer.mjs`, which every install writes.
+ * Null when there is no primer, or no plain integer marker in it.
+ */
+export function installedPackVersion(root) {
+  try {
+    // Not through a symlink, and at most 256 KiB: the same rule as primer.mjs's own reader.
+    const text = readRegularFile(join(root, ".octobots", "hooks", "primer.mjs"), { max: 256 * 1024, noFollow: true });
+    const m = text.match(/^(?:\/\/|#)\s*octobots-pack-version:\s*(\d+)\s*$/m);
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What doctor.js, validate.js and pack-reconcile.mjs say about a stale record. The fix is the installer,
+ * never deleting the file: the installer restages each local fork the record names and carries its
+ * open escalations and kept choices forward from it.
+ */
+export const stalePendingNote = (pending) =>
+  `${PACK_UPDATES_DIR}/pending.json is from v${pending.record.packVersion}, older than the installed pack (v${pending.installedVersion}): stale; the installer restages its reconciles from it`;
+export const STALE_PENDING_FIX = 'run "Octobots: Install Octobots Pack" in this checkout (never delete pending.json: it carries open reconcile questions and kept choices forward)';
+
+/**
  * `{state: "none"}` when there is no pending.json, `{state: "malformed"}` when it cannot be read as a
- * record, else `{state: "ok", record}`. doctor.js and validate.js warn on "malformed".
+ * record, `{state: "stale", record, installedVersion}` when the record is older than the installed
+ * pack, else `{state: "ok", record}`. doctor.js and validate.js warn on "malformed" and "stale".
+ *
+ * Stale: the installer rewrites an existing record to its own version on every run, so a record older
+ * than the installed primer means the pack arrived another way (a git merge of a branch it was
+ * installed on, say). Its staging folders are for a pack that is gone, but the skills it names may
+ * still be local forks: re-running the installer restages them for this pack.
  */
 export function readPending(root) {
   const file = pendingFile(root);
@@ -142,7 +172,10 @@ export function readPending(root) {
   let text;
   try { text = readRegularFile(file, { max: MAX_PENDING_BYTES, noFollow: true }); } catch { return { state: "malformed" }; }
   const record = parsePending(text);
-  return record ? { state: "ok", record } : { state: "malformed" };
+  if (!record) return { state: "malformed" };
+  const installedVersion = installedPackVersion(root);
+  if (installedVersion !== null && record.packVersion < installedVersion) return { state: "stale", record, installedVersion };
+  return { state: "ok", record };
 }
 
 /** Stable key order, 2-space indent, one trailing newline: byte-identical to the host's serializer. */

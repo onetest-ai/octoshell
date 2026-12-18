@@ -22,7 +22,7 @@ import { readEntity, resolveEntityFile } from "./entity-io.mjs";
 import { fileReconciledFrom, parseSkillMarker } from "./skill-marker.mjs";
 import { parseTestLanes } from "./lanes.mjs";
 import { loadStartChecks } from "./start-checks.mjs";
-import { readPending, readRegularFile, MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX } from "./pending-io.mjs";
+import { readPending, readRegularFile, MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX, STALE_PENDING_FIX, stalePendingNote } from "./pending-io.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -78,8 +78,12 @@ const markerOf = (text) => { const m = String(text).match(/^(?:\/\/|#)\s*octobot
 // compared: a skill it is reconciling or was told to keep is not expected to match the pack.
 const pending = readPending(ROOT);
 const record = pending.state === "ok" ? pending.record : null;
-const pendingSkills = new Set(record ? record.skills.map((s) => s.skill) : []);
-const keptSkills = new Set(record ? record.kept.map((k) => k.skill) : []);
+// A stale record (older than the installed pack) still names the local forks: they stay out of the
+// version comparison, labelled stale, while the record itself is reported below.
+const named = pending.state === "ok" || pending.state === "stale" ? pending.record : null;
+const staleTag = pending.state === "stale" ? ", stale record" : "";
+const pendingSkills = new Set(named ? named.skills.map((s) => s.skill) : []);
+const keptSkills = new Set(named ? named.kept.map((k) => k.skill) : []);
 
 // Version agreement uses the pack's one marker rule (skill-marker.mjs). Only a plain integer
 // version takes part; pending, kept, reconciled (`<N>+local`) and newer skills are excluded and
@@ -109,8 +113,8 @@ if (!record && newerThan !== null && !installed.some(({ m }) => m.kind === "inte
 const skillVersions = new Map();
 const excluded = [];
 for (const { s, m } of installed) {
-  if (pendingSkills.has(s)) excluded.push(`${s} (pending reconcile)`);
-  else if (keptSkills.has(s)) excluded.push(`${s} (kept: ${m.label ?? "no version"})`);
+  if (pendingSkills.has(s)) excluded.push(`${s} (pending reconcile${staleTag})`);
+  else if (keptSkills.has(s)) excluded.push(staleTag ? `${s} (kept${staleTag})` : `${s} (kept: ${m.label ?? "no version"})`);
   else if (newerThan !== null && m.n !== null && m.n > newerThan) excluded.push(`${s} (newer: ${m.label})`);
   else if (m.kind === "plus-local") excluded.push(`${s} (reconciled: ${m.label})`);
   else skillVersions.set(s, m.kind === "integer" ? m.n : null);
@@ -132,6 +136,8 @@ if (record && record.skills.length) {
     "run the octobots-doctor skill");
 } else if (pending.state === "malformed") {
   warn("pack", MALFORMED_PENDING_NOTE, MALFORMED_PENDING_FIX);
+} else if (pending.state === "stale") {
+  warn("pack", stalePendingNote(pending), STALE_PENDING_FIX);
 }
 
 if (!existsSync(primer)) fail("pack", "primer.mjs is missing", 'run "Octobots: Install Octobots Pack"');

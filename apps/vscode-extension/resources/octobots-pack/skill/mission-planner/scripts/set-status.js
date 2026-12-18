@@ -317,7 +317,8 @@ function gateSkillPendingReconcile() {
     const root = workspaceRootOf(match.dir);
     if (!root) return false;
     const pending = readPending(root);
-    return pending.state === "ok" && pending.record.skills.some((s) => ["mission-planner", "mission-execution", "mission-completion-gate"].includes(s.skill));
+    // A stale record counts too: the skill it names may still be a local fork (pending-io.mjs readPending).
+    return (pending.state === "ok" || pending.state === "stale") && pending.record.skills.some((s) => ["mission-planner", "mission-execution", "mission-completion-gate"].includes(s.skill));
   } catch {
     return false;
   }

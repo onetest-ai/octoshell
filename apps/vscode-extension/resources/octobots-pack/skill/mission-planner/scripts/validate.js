@@ -3,7 +3,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { boardRootOf, findLegacyWorkflowFolders, isCampaignDir, legacyWorkflowsWarning } from "./legacy-workflows.mjs";
 import { acIdsOf, legacyTcNote, missionToken, missionTestsFindings, readTestsText, tcProblems } from "./tc-io.mjs";
-import { readPending, workspaceRootOf, MALFORMED_PENDING_NOTE } from "./pending-io.mjs";
+import { readPending, workspaceRootOf, MALFORMED_PENDING_NOTE, stalePendingNote } from "./pending-io.mjs";
 import { atRestWarning } from "./completion-guard.mjs";
 import { readEntity, resolveEntityFile, KIND_KEYS, KNOWN_KEYS } from "./entity-io.mjs";
 
@@ -167,6 +167,7 @@ function packReconcileWarnings() {
   if (!root) return [];
   const pending = readPending(root);
   if (pending.state === "malformed") return [`warning: ${MALFORMED_PENDING_NOTE}`];
+  if (pending.state === "stale") return [`warning: ${stalePendingNote(pending)}`];
   if (pending.state === "none") return [];
   return pending.record.skills.map((s) => `warning: pack reconcile pending: ${s.skill} (v${pending.record.packVersion})`);
 }

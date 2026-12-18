@@ -1,7 +1,7 @@
 ---
 name: octobots-doctor
 description: Use when the session context says "Octobots health: run the octobots-doctor skill", when .octobots/pack-updates/pending.json lists a pending pack reconcile (a pack skill or another pack file this workspace changed locally, staged by a pack update), or when doctor.js or validate.js report a pack or board health finding (pack reconcile pending, leftover workflows/ folders, CLAUDE_CONFIG_DIR, tests-pairing warnings), or when set-status.js warns about a legacy plan-review record, or when doctor.js reports a `lanes` finding or the session context says AGENTS.md declares no test lanes, or when doctor.js or validate.js warn about a done mission with no green Completion gate record or doctor.js about a retired hook, in a repo with an .octobots/ directory. Not for planning or recording board work (that is mission-planner) and not for building a planned task (that is mission-execution).
-version: 68
+version: 69
 ---
 
 # octobots-doctor
@@ -27,6 +27,13 @@ Act on their findings: `pack reconcile pending` (§2-§3), leftover `workflows/`
 ## 2. Pending pack reconciles
 
 Act only on the staging folders that `pending.json` names (`pack-reconcile.mjs list` prints them).
+
+A `pending.json` older than the installed pack (doctor.js: "pending.json is from v<old>, older than the
+installed pack (v<new>): stale") is not merged as it stands. The pack reached this checkout another
+way, for example a git merge of a branch it was installed on, so its staging folders are for a pack
+that is gone, and `pack-reconcile.mjs` refuses it. Ask the user to run "Octobots: Install Octobots
+Pack" in this checkout: it restages each skill the record names for the installed pack and carries
+open escalations and kept choices forward from it. Never delete a stale pending.json: that loses them.
 An `- ESCALATED:` entry in a folder no pending entry names is history and is never asked again. A
 question still open from an older pack version reaches you in the named folder's RECONCILE.md, under
 `Carried over from v<old>:`; copy each one, verbatim, as an open `- ESCALATED:` entry under Conflicts
@@ -340,4 +347,4 @@ Leave out `Waiting for your answer:` only when no escalation is open.
 | "`version: <N>` is cleaner than `<N>+local`" | Exactly `<N>+local` plus `reconciled-from:`, or the next update overwrites the fork. |
 | "`git merge-file` gave a clean result" | A clean line merge can still contradict itself. Merge rule by rule. |
 | "The project's commands replace the generic rule" | Keep both: upstream's rule, then local's commands as this project's instance. |
-| "I'll clear pending.json by hand" | Only `pack-reconcile.mjs done <skill>` clears an entry. |
+| "I'll clear pending.json by hand" | Only `pack-reconcile.mjs done <skill>` clears an entry. A stale record (§2) is restaged by the installer, never deleted. |
