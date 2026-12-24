@@ -1,8 +1,8 @@
 {
   "_comment": "CACHED FROM LITELLM — do not hand-edit. Refresh with `node .octobots/tokenomics/update-prices.mjs` and commit. Entries are verbatim upstream: costs are USD PER TOKEN (not per million), under upstream's own field names. Refreshing this file re-prices all historical runs on the next rollup.",
   "_source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
-  "fetched_at": "2026-11-23",
-  "fetched_at_openai": "2026-11-12",
+  "fetched_at": "2026-12-24",
+  "fetched_at_openai": "2026-12-24",
   "models": {
     "claude-3-7-sonnet-20250219": {
       "input_cost_per_token": 0.000003,
@@ -191,6 +191,13 @@
       "cache_creation_input_token_cost": 0.000005,
       "cache_creation_input_token_cost_above_1hr": 0.000008
     },
+    "claude-opus-5-6": {
+      "input_cost_per_token": 0.000004,
+      "output_cost_per_token": 0.00002,
+      "cache_read_input_token_cost": 2e-7,
+      "cache_creation_input_token_cost": 0.000005,
+      "cache_creation_input_token_cost_above_1hr": 0.000008
+    },
     "claude-sonnet-4-20250514": {
       "input_cost_per_token": 0.000003,
       "output_cost_per_token": 0.000015,
@@ -233,11 +240,18 @@
       "cache_creation_input_token_cost": 0.0000025,
       "cache_creation_input_token_cost_above_1hr": 0.000004
     },
+    "claude-sonnet-5-6": {
+      "input_cost_per_token": 0.000002,
+      "output_cost_per_token": 0.00001,
+      "cache_read_input_token_cost": 1e-7,
+      "cache_creation_input_token_cost": 0.0000025,
+      "cache_creation_input_token_cost_above_1hr": 0.000004
+    },
     "gpt-5.6": {
-      "input_cost_per_token": 0.000004,
-      "output_cost_per_token": 0.00002,
-      "cache_read_input_token_cost": 4e-7,
-      "cache_creation_input_token_cost": 0.000005
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.00003,
+      "cache_read_input_token_cost": 5e-7,
+      "cache_creation_input_token_cost": 0.00000625
     },
     "gpt-5.6-cyber": {
       "input_cost_per_token": 0.0000125,
@@ -252,10 +266,10 @@
       "cache_creation_input_token_cost": 2.5e-7
     },
     "gpt-5.6-sol": {
-      "input_cost_per_token": 0.000004,
-      "output_cost_per_token": 0.00002,
-      "cache_read_input_token_cost": 4e-7,
-      "cache_creation_input_token_cost": 0.000005
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.00003,
+      "cache_read_input_token_cost": 5e-7,
+      "cache_creation_input_token_cost": 0.00000625
     },
     "gpt-5.6-terra": {
       "input_cost_per_token": 0.000002,
@@ -268,6 +282,11 @@
       "output_cost_per_token": 0.00005,
       "cache_read_input_token_cost": 0.000001,
       "cache_creation_input_token_cost": 0.0000125
+    },
+    "gpt-6-astra-healthcare": {
+      "input_cost_per_token": 0.00001,
+      "output_cost_per_token": 0.00005,
+      "cache_read_input_token_cost": 0.000001
     },
     "gpt-6-astra-law": {
       "input_cost_per_token": 0.00001,
@@ -286,11 +305,17 @@
       "cache_read_input_token_cost": 1e-8,
       "cache_creation_input_token_cost": 1.25e-7
     },
+    "gpt-6-luna-healthcare": {
+      "input_cost_per_token": 1e-7,
+      "output_cost_per_token": 5e-7,
+      "cache_read_input_token_cost": 1e-8,
+      "cache_creation_input_token_cost": 1.25e-7
+    },
     "gpt-6-rosalind": {
-      "input_cost_per_token": 0.000015,
-      "output_cost_per_token": 0.000075,
-      "cache_read_input_token_cost": 0.0000015,
-      "cache_creation_input_token_cost": 0.00001875
+      "input_cost_per_token": 0.00001,
+      "output_cost_per_token": 0.00005,
+      "cache_read_input_token_cost": 0.000001,
+      "cache_creation_input_token_cost": 0.0000125
     },
     "gpt-6-sol": {
       "input_cost_per_token": 0.000002,
@@ -304,11 +329,76 @@
       "cache_read_input_token_cost": 1e-7,
       "cache_creation_input_token_cost": 0.0000025
     },
+    "gpt-6.1-sol-healthcare": {
+      "input_cost_per_token": 0.000002,
+      "output_cost_per_token": 0.00001,
+      "cache_read_input_token_cost": 1e-7
+    },
     "gpt-6.1-terra": {
       "input_cost_per_token": 0.000001,
       "output_cost_per_token": 0.000005,
       "cache_read_input_token_cost": 5e-8,
       "cache_creation_input_token_cost": 0.00000125
+    },
+    "gpt-6.1-terra-healthcare": {
+      "input_cost_per_token": 0.000001,
+      "output_cost_per_token": 0.000005,
+      "cache_read_input_token_cost": 5e-8,
+      "cache_creation_input_token_cost": 0.00000125
+    },
+    "gpt-6.2-astra": {
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "cache_read_input_token_cost": 4e-7,
+      "cache_creation_input_token_cost": 0.00001
+    },
+    "gpt-6.2-astra-healthcare": {
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "cache_read_input_token_cost": 4e-7,
+      "cache_creation_input_token_cost": 0.00001
+    },
+    "gpt-6.2-astra-law": {
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "cache_read_input_token_cost": 4e-7,
+      "cache_creation_input_token_cost": 0.00001
+    },
+    "gpt-6.2-cyber": {
+      "input_cost_per_token": 0.00004,
+      "output_cost_per_token": 0.0002,
+      "cache_read_input_token_cost": 0.000002,
+      "cache_creation_input_token_cost": 0.00005
+    },
+    "gpt-6.2-sol": {
+      "input_cost_per_token": 0.000002,
+      "output_cost_per_token": 0.00001,
+      "cache_read_input_token_cost": 1e-7,
+      "cache_creation_input_token_cost": 0.0000025
+    },
+    "gpt-6.2-sol-healthcare": {
+      "input_cost_per_token": 0.000002,
+      "output_cost_per_token": 0.00001,
+      "cache_read_input_token_cost": 1e-7,
+      "cache_creation_input_token_cost": 0.0000025
+    },
+    "gpt-6.3-astra": {
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "cache_read_input_token_cost": 4e-7,
+      "cache_creation_input_token_cost": 0.00001
+    },
+    "gpt-6.3-astra-healthcare": {
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "cache_read_input_token_cost": 4e-7,
+      "cache_creation_input_token_cost": 0.00001
+    },
+    "gpt-6.3-astra-law": {
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "cache_read_input_token_cost": 4e-7,
+      "cache_creation_input_token_cost": 0.00001
     }
   }
 }
